@@ -176,7 +176,7 @@ function headFor(r: Rng, sex: 'm' | 'f', age: number, tone: number): HeadId {
   for (const id of HEAD_IDS) {
     const h = HEADS[id] as { tone: number; sex: string; age: number };
     if (h.sex !== sex || (h.age === 0) !== child) continue;
-    const s = Math.abs(h.tone - tone) * 0.22 + Math.abs(h.age - want) + r.next() * 0.2;
+    const s = Math.abs(h.tone - tone) * 0.1 + Math.abs(h.age - want) + r.next() * 0.2;
     if (s < score) [best, score] = [id, s];
   }
   return best;
