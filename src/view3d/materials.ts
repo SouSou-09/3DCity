@@ -57,11 +57,18 @@ export class Materials {
           job?.done();
           next();
         };
-        // A thread that fails leaves its texture to be made here.
+        // A thread that fails is dropped and leaves its texture to be made here; with none left, so does everything still queued.
         w.onerror = () => {
-          if (job) this.waiting.delete(`${job.id}@${this.quality}`);
-          job?.done();
-          next();
+          const left = job ? [job] : [];
+          job = undefined;
+          this.idle = this.idle.filter((o) => o !== w);
+          this.starts.delete(w);
+          w.terminate();
+          if (!this.starts.size) left.push(...this.queue.splice(0));
+          for (const j of left) {
+            this.waiting.delete(`${j.id}@${this.quality}`);
+            j.done();
+          }
         };
         this.starts.set(w, next);
         return w;
@@ -79,6 +86,7 @@ export class Materials {
       }
       jobs.push(p);
     }
+    if (!this.starts.size) for (const j of this.queue.splice(0)) this.waiting.delete(`${j.id}@${this.quality}`), j.done();
     while (this.idle.length && this.queue.length) this.starts.get(this.idle.pop()!)!();
     return Promise.all(jobs).then(() => undefined);
   }
