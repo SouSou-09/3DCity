@@ -182,6 +182,8 @@ export class Transit {
         const at = Math.floor((k * seq.length) / n);
         const car = this.traffic.add(-1, model, BUS_TINTS[id % BUS_TINTS.length], line.spaces[at], 0.9);
         const sp = line.spaces[at];
+        car.len = TRANSIT.get(model)!.len;
+        car.hold = true;
         this.vehicles.push({
           id: this.vehicles.length, line: id, kind: 'bus', tint: car.tint, units: [{ model, x: sp.x, y: sp.y, h: sp.h, yaw: sp.yaw }], riders: [],
           used: [new Uint8Array(TRANSIT.get(model)!.places.length)], stop: at, dir: 1, s: 0, v: 0, until: 5 + 25 * hash(this.seed, 7102, id, k), moving: false, car,

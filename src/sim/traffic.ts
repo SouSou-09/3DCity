@@ -58,6 +58,8 @@ export interface Car {
   lx0: number;
   lcAt: number;
   key2: number;
+  /** Stays in its lane when it stops at its space (a bus at a stop), for those behind to wait or pass. */
+  hold?: boolean;
 }
 
 const turn = (a: number, b: number, f: number): number => {
@@ -167,6 +169,7 @@ export class Traffic {
   /** Sends a parked car to another space; `done` is called when it stands there. False if no road leads there. */
   depart(car: Car, dest: Space, done: () => void): boolean {
     const net = this.net;
+    this.leaveLane(car);
     const from = net.kerb(car.x, car.y, 'drive', car.legs.length ? car.legs[car.legs.length - 1].edge : -1);
     const to = net.kerb(dest.x, dest.y, 'drive', dest.edge);
     if (!from || !to) return this.fail('kerb');
@@ -423,7 +426,7 @@ export class Traffic {
       car.s += move;
       car.wait = car.v < 0.3 ? car.wait + dt : 0;
       if (length - car.s <= (last ? 0.3 : 1.6) && (last || go)) {
-        this.leaveLane(car);
+        if (!(last && car.hold)) this.leaveLane(car);
         this.place(car);
         if (last) {
           const d = car.dest!;
