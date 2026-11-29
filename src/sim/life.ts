@@ -146,7 +146,7 @@ export class Life {
     this.stats.stuck++;
     this.why[why] = (this.why[why] ?? 0) + 1;
   }
-  stats = { chats: 0, visits: 0, walks: 0, drives: 0, rides: 0, parties: 0, stuck: 0, cars: 0 };
+  stats = { chats: 0, visits: 0, walks: 0, drives: 0, rides: 0, parties: 0, stuck: 0, cars: 0, walkedOn: 0 };
 
   /** `start` is the hour of Monday the city wakes up to. */
   constructor(readonly world: LifeWorld, pop?: Population, start = 7) {
@@ -806,7 +806,7 @@ export class Life {
     } else if (st && st.k === 'ride') {
       // Waited too long: walks the rest of the way instead.
       this.transit.cancel(a.id);
-      this.stuck('nobus');
+      this.stats.walkedOn++;
     }
     a.pi++;
     this.run(a);

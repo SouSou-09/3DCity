@@ -77,6 +77,8 @@ describe('transit and traffic', () => {
     expect(T.lines.filter((l) => l.kind === 'train').length).toBeGreaterThanOrEqual(1);
     expect(T.stats.boarded).toBeGreaterThan(500);
     expect(T.stats.alighted).toBeGreaterThan(300);
+    // A few in the morning rush find every bus full and walk on instead.
+    expect(T.stats.lost).toBeLessThan(T.stats.boarded * 0.15);
   });
   it('shows the riders in their seats instead of hiding them', () => {
     expect(seenRiders).toBeGreaterThan(20);
