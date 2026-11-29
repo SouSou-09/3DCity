@@ -363,8 +363,8 @@ export class Traffic {
         const light = this.light(arm!.j, arm!.group);
         const room = rem - 1.5;
         const brake = (car.v * car.v) / (2 * 4) + 1;
-        if (light === RED && room > (car.v * car.v) / (2 * 7)) go = false;
-        else if (light === YELLOW && room > brake) go = false;
+        if (light === RED && (car.v < 3 || room > (car.v * car.v) / (2 * 7))) go = false;
+        else if (light === YELLOW && (car.v < 1 || room > brake)) go = false;
         if (!go && room < 3 && car.v < 0.5 && light === RED) car.wait = 0;
         if (rem < 30 && this.ahead(next, 0, null) < 7 && car.wait < 90) go = false;
       } else if (next && rem < 30) {
