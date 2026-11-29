@@ -8,7 +8,7 @@ import { placeOpenSpace } from '../src/place/openSpace';
 import { placeStreetFurniture } from '../src/place/streetFurniture';
 import { placeVehicles } from '../src/place/vehicles';
 import { Life } from '../src/sim/life';
-import { DRIVING, GREEN, RED, TURNING } from '../src/sim/traffic';
+import { DRIVING, RED, TURNING } from '../src/sim/traffic';
 
 vi.setConfig({ testTimeout: 600_000 });
 
@@ -88,10 +88,12 @@ describe('transit and traffic', () => {
     expect(tr.stats.changes).toBeGreaterThan(1000);
     expect(reds, `${reds} of ${tr.stats.trips}`).toBe(0);
   });
-  it('never shows green to both pairs of arms of a signal at once', () => {
+  it('never lets both pairs of arms of a signal go at once', () => {
     for (let j = 0; j < 40; j++) for (let t = 0; t < 120; t++) {
       tr.time += 0.5;
-      expect(tr.light(j, 0) === GREEN && tr.light(j, 1) === GREEN).toBe(false);
+      // While one pair has green or yellow the other has red, and both have red in between.
+      if (tr.light(j, 0) !== RED) expect(tr.light(j, 1)).toBe(RED);
+      if (tr.light(j, 1) !== RED) expect(tr.light(j, 0)).toBe(RED);
     }
   });
 });

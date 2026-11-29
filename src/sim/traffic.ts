@@ -103,9 +103,10 @@ export class Traffic {
   }
   /** What a signal shows to one pair of arms just now. */
   light(j: number, group: number): number {
-    let t = (this.time + j * 7.31) % PERIOD;
-    if (group) t = (t + PERIOD - CYCLE[0] - CYCLE[1] - CYCLE[2]) % PERIOD;
-    return t < CYCLE[0] ? GREEN : t < CYCLE[0] + CYCLE[1] ? YELLOW : RED;
+    const start = group ? CYCLE[0] + CYCLE[1] + CYCLE[2] : 0;
+    const [g, y] = group ? [CYCLE[3], CYCLE[4]] : [CYCLE[0], CYCLE[1]];
+    const t = (this.time + j * 7.31 - start + 2 * PERIOD) % PERIOD;
+    return t < g ? GREEN : t < g + y ? YELLOW : RED;
   }
   /** The signal phase for the arm a street end comes in by: junction, pair, and whether there are signals. */
   armAt(edge: number, end: 0 | 1): { j: number; group: number; signal: boolean } | null {
