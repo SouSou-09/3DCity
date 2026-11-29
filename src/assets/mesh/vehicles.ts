@@ -53,6 +53,8 @@ export interface CarSpec {
   /** A screen between the front seats and the back. */
   cage?: boolean;
   extra?: (b: MeshBuilder, s: CarSpec) => void;
+  /** Set when the model is built: the driver's seat, as the foot of its back, the floor under it and the side it is on (x, floor, z). */
+  seat?: V3;
 }
 
 const region = (part: VehiclePart, inset = 0.006): [number, number][] => {
@@ -148,6 +150,7 @@ function inside(b: MeshBuilder, s: CarSpec, sill: (x: number) => number, roof: (
   const xs = Math.max(c0 + 0.2, c3 - 1.1);
   const [zs, ws] = [hw * 0.46, Math.min(0.25, hw * 0.46 - 0.05)];
   for (const sd of [1, -1]) seat(xs, sd * zs, ws, [0]);
+  s.seat = [xs, floor, -zs];
   const rows = s.blind !== undefined ? 0 : Math.min(s.rows ?? 1, Math.floor((xs - 0.15 - c0) / 0.78));
   let last = xs;
   for (let k = 1; k <= rows; k++) if (seat(xs - 0.8 * k, 0, zi - 0.05, hw > 0.85 ? [-0.5, 0, 0.5] : [-0.36, 0.36])) last = xs - 0.8 * k;
@@ -464,6 +467,9 @@ export const CAR_SIZE = new Map(
     return [`vehicle/${id}`, { len: s.len + 0.16, wid: s.wid + 0.3 + (box ? 0.2 : 0), hgt: box ? s.hgt + 0.7 : s.hgt }];
   }),
 );
+
+/** Where the driver of a model sits, once the model has been built. */
+export const driverSeat = (model: string): V3 | undefined => CARS.find(([id]) => `vehicle/${id}` === model)?.[2].seat;
 
 export function addVehicles(add: (id: string, label: string, fn: (b: MeshBuilder) => void) => void): void {
   for (const [id, label, spec] of CARS) add(id, label, (b) => car(b, spec));

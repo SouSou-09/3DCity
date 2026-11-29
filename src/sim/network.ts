@@ -116,7 +116,7 @@ export class Network {
     if (had) return had;
     const g = this.city.graph;
     const n = g.nodes.length;
-    const dist = new Float32Array(n).fill(Infinity);
+    const dist = new Float64Array(n).fill(Infinity);
     const next = new Int32Array(n).fill(-1);
     // A binary heap of [distance, node].
     const heap: number[] = [];
@@ -172,8 +172,8 @@ export class Network {
         }
       }
     }
-    if (this.trees.size > 900) this.trees.clear();
-    const t = { next, dist };
+    // Every node's tree is kept once made (about 15 kB each): people keep going to the same places.
+    const t = { next, dist: Float32Array.from(dist) };
     this.trees.set(key, t);
     return t;
   }

@@ -71,6 +71,11 @@ export class Traffic {
   time = 0;
   /** Cars that set off, and those that had to be let through a junction after waiting too long. */
   stats = { trips: 0, forced: 0 };
+  why: Record<string, number> = {};
+  private fail(why: string): false {
+    this.why[why] = (this.why[why] ?? 0) + 1;
+    return false;
+  }
 
   constructor(private net: Network) {}
 
@@ -92,9 +97,10 @@ export class Traffic {
     const net = this.net;
     const from = net.kerb(car.x, car.y, 'drive', car.legs.length ? car.legs[car.legs.length - 1].edge : -1);
     const to = net.kerb(dest.x, dest.y, 'drive', dest.edge);
-    if (!from || !to) return false;
+    if (!from || !to) return this.fail('kerb');
     const legs = net.legs('drive', from, to);
-    if (!legs || !legs.length || legs.some((l) => Number.isNaN(l.x))) return false;
+    if (!legs) return this.fail('noroute');
+    if (!legs.length || legs.some((l) => Number.isNaN(l.x))) return this.fail('nolane');
     // Join the lane a little ahead of the space, and leave it a little short of the one driven to.
     const first = legs[0];
     const d0 = Math.sign(first.b - first.a) || 1;
