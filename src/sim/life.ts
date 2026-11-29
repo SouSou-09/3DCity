@@ -358,6 +358,7 @@ export class Life {
     return a.spot;
   }
   private kindGrids = new Map<string, Map<number, number[]>>();
+  private closestAt = new Map<string, number[]>();
   /** The grid of places, of those kinds only. */
   private kindGrid(kinds: PlaceKind[]): Map<number, number[]> {
     const key = kinds.join();
@@ -376,6 +377,15 @@ export class Life {
     let n = this.near.get(h.id);
     if (n) return n;
     const closest = (kinds: PlaceKind[], count: number): number[] => {
+      // Homes of a building share a door, and so what is nearest it.
+      const key = `${h.x},${h.y},${kinds.join()},${count}`;
+      const known = this.closestAt.get(key);
+      if (known) return known.slice();
+      const found = nearest(kinds, count);
+      this.closestAt.set(key, found);
+      return found.slice();
+    };
+    const nearest = (kinds: PlaceKind[], count: number): number[] => {
       // Rings of cells outwards from the home, until enough are found that nothing further out could be nearer.
       const list: [number, number][] = [];
       const [cx, cy] = [Math.floor(h.x / 200), Math.floor(h.y / 200)];

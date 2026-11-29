@@ -236,6 +236,8 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
   const lastSeg = river.length - 1;
   // pointSeg for the many cells, without making an object for each: the distance, with how far along in segT.
   let segT = 0;
+  let near = 0;
+  const nearSt = streams.map(() => 0);
   const segDist = (px: number, py: number, a: Vec2, b: Vec2): number => {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -250,7 +252,9 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
       const x = i * cell;
       const y = j * cell;
       const k = j * n + i;
-      let best = Infinity;
+      // Start from just above the distance to the piece nearest the last cell: it only skips pieces further than that,
+      // and the nearest piece is still the first one at the least distance.
+      let best = lastSeg > 0 ? segDist(x, y, river[near], river[near + 1]) * (1 + 1e-12) + 1e-9 : Infinity;
       let bestS = 0;
       for (let s = 0; s < lastSeg; s++) {
         const a = river[s];
@@ -262,9 +266,12 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
           bestS = s + segT;
         }
       }
+      near = Math.min(lastSeg - 1, Math.floor(bestS));
       let bank = best - halfWidth(bestS / lastSeg);
-      for (const st of streams) {
-        let bs = Infinity;
+      for (let si = 0; si < streams.length; si++) {
+        const st = streams[si];
+        const q0 = nearSt[si];
+        let bs = st.length > 1 ? segDist(x, y, st[q0], st[q0 + 1]) * (1 + 1e-12) + 1e-9 : Infinity;
         let bt = 0;
         for (let q = 0; q + 1 < st.length; q++) {
           const a = st[q];
@@ -275,6 +282,7 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
             bt = q + segT;
           }
         }
+        nearSt[si] = Math.max(0, Math.min(st.length - 2, Math.floor(bt)));
         // Widest at the confluence, a brook at the source.
         bank = Math.min(bank, bs - mix(12, 8, bt / (st.length - 1)));
       }
