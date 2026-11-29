@@ -51,6 +51,11 @@ export interface Car {
   lock: number;
   key: number;
   wait: number;
+  /** Changing lanes: how far through (-1: not), from which across-position, when it last began, and the lane it is leaving. */
+  lc: number;
+  lx0: number;
+  lcAt: number;
+  key2: number;
 }
 
 const turn = (a: number, b: number, f: number): number => {
@@ -61,28 +66,92 @@ const turn = (a: number, b: number, f: number): number => {
 };
 const ease = (u: number): number => u * u * (3 - 2 * u);
 
-/** Cars under way: each follows its lane behind the one in front, and junctions let one street through at a time. */
+export const GREEN = 0;
+export const YELLOW = 1;
+export const RED = 2;
+/** Seconds of a signal's cycle: green, yellow and all-red for the one pair of arms, then for the other. */
+const CYCLE = [24, 3, 2, 20, 3, 2];
+const PERIOD = CYCLE.reduce((a, b) => a + b, 0);
+const LC_TIME = 3.2;
+
+/**
+ * Cars under way: each follows its lane behind the one in front and changes lanes for its next turn or to pass.
+ * At signals the arms take turns by pairs, facing each other; elsewhere the pair of arms already moving goes on while the others wait.
+ */
 export class Traffic {
   readonly cars = new Map<number, Car>();
   private lanes = new Map<number, Car[]>();
-  private locks = new Map<number, { edge: number; count: number; since: number }>();
+  private locks = new Map<number, { group: number; count: number; since: number }>();
+  /** For each street end that comes into a junction (edge * 2 + end): the junction, and which pair of its arms it belongs to. */
+  private armOf = new Map<number, { j: number; group: number }>();
   private nextId = 1;
   private p = [0, 0, 0, 1, 0];
   time = 0;
   /** Cars that set off, and those that had to be let through a junction after waiting too long. */
-  stats = { trips: 0, forced: 0 };
+  stats = { trips: 0, forced: 0, changes: 0, reds: 0 };
   why: Record<string, number> = {};
   private fail(why: string): false {
     this.why[why] = (this.why[why] ?? 0) + 1;
     return false;
   }
 
-  constructor(private net: Network) {}
+  constructor(private net: Network) {
+    net.roads.junctions.forEach((J, j) => {
+      const d0 = J.arms[0]?.dir;
+      for (const arm of J.arms) this.armOf.set(arm.edge * 2 + arm.end, { j, group: !d0 || Math.abs(arm.dir.x * d0.x + arm.dir.y * d0.y) > 0.6 ? 0 : 1 });
+    });
+  }
+  /** What a signal shows to one pair of arms just now. */
+  light(j: number, group: number): number {
+    let t = (this.time + j * 7.31) % PERIOD;
+    if (group) t = (t + PERIOD - CYCLE[0] - CYCLE[1] - CYCLE[2]) % PERIOD;
+    return t < CYCLE[0] ? GREEN : t < CYCLE[0] + CYCLE[1] ? YELLOW : RED;
+  }
+  /** The signal phase for the arm a street end comes in by: junction, pair, and whether there are signals. */
+  armAt(edge: number, end: 0 | 1): { j: number; group: number; signal: boolean } | null {
+    const a = this.armOf.get(edge * 2 + end);
+    return a ? { ...a, signal: this.net.roads.junctions[a.j].signal } : null;
+  }
+  private lanesOf(leg: Leg): number[] {
+    return this.net.lanes[leg.edge * 2 + (leg.b >= leg.a ? 0 : 1)];
+  }
+  /** Which way a car turns from one leg into the next: + right, - left, in radians. */
+  private turnOf(a: Leg, b: Leg): number {
+    const p = this.net.at(a.edge, a.b, a.x, [0, 0, 0, 1, 0]);
+    const q = this.net.at(b.edge, b.a, b.x, [0, 0, 0, 1, 0]);
+    const [sa, sb] = [a.b >= a.a ? 1 : -1, b.b >= b.a ? 1 : -1];
+    let d = Math.atan2(sb * q[4], sb * q[3]) - Math.atan2(sa * p[4], sa * p[3]);
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    return d;
+  }
+  /** Lanes to drive in: in from a turn the nearest lane, out for the next turn the lane it leaves from. */
+  private planLanes(car: Car, legs: Leg[]): void {
+    let lane = 0;
+    for (let i = 0; i < legs.length; i++) {
+      const leg = legs[i];
+      const n = this.lanesOf(leg).length;
+      if (i) {
+        const t = this.turnOf(legs[i - 1], leg);
+        lane = t > 0.4 ? 0 : t < -0.4 ? n - 1 : Math.min(lane, n - 1);
+      }
+      const t = i + 1 < legs.length ? this.turnOf(leg, legs[i + 1]) : 1;
+      leg.want = n < 2 ? 0 : t > 0.4 ? 0 : t < -0.4 ? n - 1 : (car.id + i) % n;
+      leg.lane = Math.min(lane, n - 1);
+      leg.x = this.lanesOf(leg)[leg.lane];
+      lane = leg.want;
+    }
+  }
+  /** Room to move over into lane `to` beside the car: ahead, and behind for whoever comes along there. */
+  private clear(leg: Leg, to: number, car: Car): boolean {
+    const tmp = { ...leg, lane: to };
+    return this.ahead(tmp, car.s, car) > 6 && this.behind(tmp, car.s) > car.len + 8 + car.v * 0.6;
+  }
 
   add(veh: number, model: string, tint: number, at: Space, keen: number): Car {
     const car: Car = {
       id: this.nextId++, veh, model, tint, len: CAR_SIZE.get(model)?.len ?? 4.5, x: at.x, y: at.y, h: at.h, yaw: at.yaw, phase: PARKED, v: 0, keen, people: [],
-      legs: [], li: 0, s: 0, u: 0, curve: [], clen: 0, yaw0: 0, yaw1: 0, dest: null, done: null, lock: -1, key: -1, wait: 0,
+      legs: [], li: 0, s: 0, u: 0, curve: [], clen: 0, yaw0: 0, yaw1: 0, dest: null, done: null, lock: -1, key: -1, wait: 0, lc: -1, lx0: 0, lcAt: -99, key2: -1,
     };
     this.cars.set(car.id, car);
     return car;
@@ -108,6 +177,8 @@ export class Traffic {
     const last = legs[legs.length - 1];
     const d1 = Math.sign(last.b - last.a) || 1;
     last.b = last.b - d1 * Math.min(5, Math.abs(last.b - last.a) * 0.5);
+    if (legs.some((l) => !this.lanesOf(l) || this.lanesOf(l).some((x) => Number.isNaN(x)))) return this.fail('nolane');
+    this.planLanes(car, legs);
     car.legs = legs;
     car.li = 0;
     car.s = 0;
@@ -122,7 +193,7 @@ export class Traffic {
   }
 
   private laneKey(leg: Leg): number {
-    return leg.edge * 2 + (leg.b >= leg.a ? 0 : 1);
+    return (leg.edge * 2 + (leg.b >= leg.a ? 0 : 1)) * 4 + (leg.lane ?? 0);
   }
   private joinLane(car: Car): void {
     car.key = this.laneKey(car.legs[car.li]);
@@ -131,11 +202,20 @@ export class Traffic {
     else this.lanes.set(car.key, [car]);
   }
   private leaveLane(car: Car): void {
+    this.leaveKey2(car);
+    car.lc = -1;
     if (car.key < 0) return;
     const list = this.lanes.get(car.key)!;
     const i = list.indexOf(car);
     if (i >= 0) list.splice(i, 1);
     car.key = -1;
+  }
+  private leaveKey2(car: Car): void {
+    if (car.key2 < 0) return;
+    const list = this.lanes.get(car.key2);
+    const i = list ? list.indexOf(car) : -1;
+    if (i >= 0) list!.splice(i, 1);
+    car.key2 = -1;
   }
   /** Distance to the nearest car ahead in the same lane, bumper to bumper, from a point `s` metres along a leg. */
   private ahead(leg: Leg, s: number, self: Car | null): number {
@@ -162,11 +242,15 @@ export class Traffic {
   private place(car: Car): void {
     const leg = car.legs[car.li];
     const sign = leg.b >= leg.a ? 1 : -1;
-    const p = this.net.at(leg.edge, leg.a + sign * car.s, leg.x, this.p);
+    const u = car.lc;
+    const x = u >= 0 ? car.lx0 + (leg.x - car.lx0) * ease(u) : leg.x;
+    const p = this.net.at(leg.edge, leg.a + sign * car.s, x, this.p);
     car.x = p[0];
     car.h = p[1];
     car.y = p[2];
-    car.yaw = Math.atan2(sign * p[4], sign * p[3]);
+    // Moving across, it points a little the way it goes.
+    const slip = u >= 0 ? ((leg.x - car.lx0) * 6 * u * (1 - u)) / LC_TIME : 0;
+    car.yaw = Math.atan2(sign * p[4], sign * p[3]) + sign * Math.atan2(slip, Math.max(2, car.v));
   }
   /** A curve from where the car stands to a point with a heading: bends through where the two headings meet. */
   private bend(car: Car, x1: number, y1: number, h1: number, yaw1: number, loose: boolean): void {
@@ -270,13 +354,62 @@ export class Traffic {
       const last = car.li === car.legs.length - 1;
       let go = true;
       let lockKey = -1;
+      let group = leg.edge;
       const next = last ? null : car.legs[car.li + 1];
-      if (next && rem < 30) {
-        // The junction is taken by one street at a time, and nobody drives into it without room to leave it.
+      const arm = next ? this.armOf.get(leg.edge * 2 + (leg.b >= leg.a ? 1 : 0)) : undefined;
+      const signal = !!arm && net.roads.junctions[arm.j].signal;
+      if (next && signal && rem < 45) {
+        // Stops at the line on red, and on yellow when there is room to stop; nobody drives in without room to leave.
+        const light = this.light(arm!.j, arm!.group);
+        const room = rem - 1.5;
+        const brake = (car.v * car.v) / (2 * 4) + 1;
+        if (light === RED && room > (car.v * car.v) / (2 * 7)) go = false;
+        else if (light === YELLOW && room > brake) go = false;
+        if (!go && room < 3 && car.v < 0.5 && light === RED) car.wait = 0;
+        if (rem < 30 && this.ahead(next, 0, null) < 7 && car.wait < 90) go = false;
+      } else if (next && rem < 30) {
+        // Without signals the pair of arms already going on goes on, the others wait their turn; nobody drives in without room to leave.
         lockKey = this.nodeAfter(leg);
+        if (arm) group = arm.group;
         const lock = this.locks.get(lockKey);
-        const held = lock && lock.count > 0 && (lock.edge !== leg.edge || this.time - lock.since > 14);
+        const held = lock && lock.count > 0 && (lock.group !== group || this.time - lock.since > 14);
         if ((held || this.ahead(next, 0, null) < 7) && car.wait < 75) go = false;
+      }
+      // Over to the lane for the next turn, or into the next lane to pass a slow car; never in the last stretch before a junction.
+      const lanes = this.lanesOf(leg);
+      if (car.lc >= 0) {
+        car.lc += dt / LC_TIME;
+        if (car.lc >= 1) {
+          car.lc = -1;
+          this.leaveKey2(car);
+        }
+      } else if (lanes.length > 1 && rem > 35 && car.s > 8 && this.time - car.lcAt > 5) {
+        const cur = leg.lane ?? 0;
+        const want = leg.want ?? cur;
+        let to = -1;
+        if (want !== cur) to = cur + Math.sign(want - cur);
+        else if (rem > 70 && car.v < net.speed[leg.edge] * car.keen * 0.6) {
+          const g = this.ahead(leg, car.s, car);
+          if (g < 22)
+            for (const k of [cur + 1, cur - 1])
+              if (k >= 0 && k < lanes.length && this.ahead({ ...leg, lane: k }, car.s, car) > g + 25) {
+                to = k;
+                break;
+              }
+        }
+        if (to >= 0 && to < lanes.length && this.clear(leg, to, car)) {
+          car.lx0 = leg.x;
+          car.key2 = car.key;
+          leg.lane = to;
+          leg.x = lanes[to];
+          car.key = this.laneKey(leg);
+          const list = this.lanes.get(car.key);
+          if (list) list.push(car);
+          else this.lanes.set(car.key, [car]);
+          car.lc = 0;
+          car.lcAt = this.time;
+          this.stats.changes++;
+        }
       }
       const stop = last || !go ? rem - (last ? 0 : 1.5) : Infinity;
       const gap = Math.min(this.ahead(leg, car.s, car) - car.len / 2 - 2, stop);
@@ -295,13 +428,15 @@ export class Traffic {
           // Whichever way round is nearer; the space decides how the car ends up standing.
           car.phase = ARRIVING;
         } else {
-          if (car.wait >= 75) this.stats.forced++;
+          if (car.wait >= 75 && !signal) this.stats.forced++;
           const nl = next!;
           const sign = nl.b >= nl.a ? 1 : -1;
           const p = net.at(nl.edge, nl.a, nl.x, this.p);
-          const lock = this.locks.get(lockKey);
-          if (lock && lock.count > 0) lock.count++;
-          else this.locks.set(lockKey, { edge: leg.edge, count: 1, since: this.time });
+          if (lockKey >= 0) {
+            const lock = this.locks.get(lockKey);
+            if (lock && lock.count > 0) lock.count++;
+            else this.locks.set(lockKey, { group, count: 1, since: this.time });
+          }
           car.lock = lockKey;
           this.bend(car, p[0], p[2], p[1], Math.atan2(sign * p[4], sign * p[3]), false);
           car.phase = TURNING;
