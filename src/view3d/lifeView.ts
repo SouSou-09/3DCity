@@ -53,6 +53,8 @@ export class LifeView {
   private seenFree: Seen[] = [];
   /** Person singled out in the panel, drawn as themselves whatever the distance. */
   selected = -1;
+  /** Milliseconds a frame may spend making the bodies of people who have come near. */
+  budget = 6;
 
   constructor(
     private materials: Materials,
@@ -208,7 +210,7 @@ export class LifeView {
       }
       const bag = s.bag;
       // A few new bodies are made each frame; the rest stand in as figures until theirs is ready.
-      if (!this.has(s.id, s.dress, s.pose, bag) && performance.now() - t0 > 6) {
+      if (!this.has(s.id, s.dress, s.pose, bag) && performance.now() - t0 > this.budget) {
         this.farFigure(s);
         continue;
       }
@@ -305,7 +307,7 @@ export class LifeView {
         car.people.slice(0, 2).forEach((pid, k) => {
           if (k && life.pop.people[pid].age < 12) return;
           const pose = k ? 'ride' : 'drive';
-          if (!this.has(pid, 0, pose, false) && performance.now() - t0 > 8) return;
+          if (!this.has(pid, 0, pose, false) && performance.now() - t0 > this.budget + 2) return;
           const b = this.body(pid, this.life.pop.people[pid].uniform && !k ? 0 : 0, pose, false);
           const mesh = this.meshAt(used++);
           mesh.geometry = b.geo;

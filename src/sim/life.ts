@@ -116,7 +116,7 @@ export class Life {
   private seed: number;
   private homeKerb: (Kerb | null | undefined)[] = [];
   private placeKerb: (Kerb | null | undefined)[] = [];
-  private near = new Map<number, { shops: number[]; food: number[]; homes: number[]; park: number; church: number }>();
+  private near = new Map<number, { shops: number[]; food: number[]; homes: number[]; parks: number[]; church: number }>();
   private byKind = new Map<PlaceKind, Place[]>();
   private placeGrid = new Map<number, number[]>();
   private homeGrid = new Map<number, number[]>();
@@ -220,7 +220,24 @@ export class Life {
       });
     }
     this.time = start * 3600;
+    // Whatever each person would already have done by the hour the city starts at is taken as done: they are where it left them.
+    this.warming = true;
     for (const a of this.agents) this.run(a);
+    this.warming = false;
+  }
+  private warming = false;
+  /** Puts someone at the end of a trip without making it. */
+  private arriveAt(a: Agent, st: Step & { k: 'go' }): void {
+    if (st.to.t === 'spot') {
+      a.at = -2;
+      a.spot = st.to.spot;
+      this.setMode(a, STANDING);
+      a.pose = 'stand';
+      return;
+    }
+    a.at = st.to.t === 'home' ? -1 : st.to.id;
+    a.spot = null;
+    this.setMode(a, INSIDE);
   }
 
   // --- Time ---
@@ -313,7 +330,7 @@ export class Life {
     if (a.mode === INSIDE || !a.spot) return a.at >= 0 ? this.placeSpot(this.pop.places[a.at]) : this.homeSpot(this.pop.homes[this.pop.people[a.id].home]);
     return a.spot;
   }
-  private nearOf(h: Home): { shops: number[]; food: number[]; homes: number[]; park: number; church: number } {
+  private nearOf(h: Home): { shops: number[]; food: number[]; homes: number[]; parks: number[]; church: number } {
     let n = this.near.get(h.id);
     if (n) return n;
     const closest = (kinds: PlaceKind[], count: number): number[] => {
@@ -342,12 +359,9 @@ export class Life {
           if (o !== h.id && Math.hypot(oh.x - h.x, oh.y - h.y) < 150) homes.push([Math.hypot(oh.x - h.x, oh.y - h.y) + (oh.building === h.building ? 30 : 0), o]);
         }
     homes.sort((a, b) => a[0] - b[0]);
-    let [park, pd] = [-1, 1400];
-    this.world.open.parks.forEach((p, i) => {
-      const d = Math.hypot(p.centre.x - h.x, p.centre.y - h.y);
-      if (d < pd) [park, pd] = [i, d];
-    });
-    n = { shops: closest(['shop', 'bigbox'], 6), food: closest(['food'], 4), homes: homes.slice(0, 10).map((e) => e[1]), park, church: closest(['church'], 1)[0] ?? -1 };
+    // The parks within reach, nearest first.
+    const parks = this.world.open.parks.map((p, i) => [Math.hypot(p.centre.x - h.x, p.centre.y - h.y), i]).filter((e) => e[0] < 1400).sort((a, b) => a[0] - b[0]).slice(0, 3).map((e) => e[1]);
+    n = { shops: closest(['shop', 'bigbox'], 6), food: closest(['food'], 4), homes: homes.slice(0, 10).map((e) => e[1]), parks, church: closest(['church'], 1)[0] ?? -1 };
     this.near.set(h.id, n);
     return n;
   }
@@ -498,18 +512,23 @@ export class Life {
         return (reach * 2.6) / (jog ? 2.8 : a.pace) + 300;
       }
       if (kind === 'park') {
-        if (near.park < 0) return 0;
-        const park = this.world.open.parks[near.park];
-        const bench = r.next() < 0.6 ? this.findBench(park.centre.x, park.centre.y, 200, near.park) : -1;
+        if (!near.parks.length) return 0;
+        // The bigger the park, the more come to it from further off.
+        let pv = r.next() * near.parks.reduce((acc, i) => acc + Math.sqrt(this.world.open.parks[i].area), 0);
+        const pk = near.parks.find((i) => (pv -= Math.sqrt(this.world.open.parks[i].area)) < 0) ?? near.parks[0];
+        const park = this.world.open.parks[pk];
+        const bench = r.next() < 0.6 ? this.findBench(park.centre.x, park.centre.y, 200, pk) : -1;
         let [x, y] = [park.centre.x, park.centre.y];
         const kid = P.age < 13;
         if (bench >= 0) [x, y] = [this.benches[bench].x, this.benches[bench].y];
         else {
-          const spots = kid && park.play.length ? park.play : park.worn.length ? park.worn : park.lawns;
+          // Children by what they play on; the others anywhere on the open grass, the bigger lawns taking more of them.
+          const spots = kid && park.play.length ? park.play : park.lawns.length ? park.lawns : park.worn;
           if (spots.length) {
-            const s = spots[Math.floor(r.next() * spots.length)];
-            const ang = r.next() * 6.283;
-            [x, y] = [s.x + Math.cos(ang) * (s.r + 0.8) * (kid ? 1 : 0.5), s.y + Math.sin(ang) * (s.r + 0.8) * (kid ? 1 : 0.5)];
+            let v = r.next() * spots.reduce((a, q) => a + q.r * q.r, 0);
+            const s = spots.find((q) => (v -= q.r * q.r) < 0) ?? spots[0];
+            const [ang, rad] = [r.next() * 6.283, kid ? s.r + 0.6 + r.next() * 1.5 : Math.sqrt(r.next()) * s.r * 0.9];
+            [x, y] = [s.x + Math.cos(ang) * rad, s.y + Math.sin(ang) * rad];
           }
         }
         let via: [number, number] | undefined;
@@ -523,7 +542,7 @@ export class Life {
         steps.push({ k: 'go', to: { t: 'spot', spot }, by: 'auto', act: '公園へ向かっている', leisure: true });
         const dur = 900 + r.next() * 2400;
         if (bench >= 0) steps.push({ k: 'out', until: 0, dur, act: '公園のベンチでくつろいでいる', pose: 'sit', yaw: this.benches[bench].yaw, seat: bench, leisure: true });
-        else steps.push({ k: 'out', until: 0, dur, act: kid ? '公園で遊んでいる' : '公園でのんびりしている', pose: 'stand', leisure: true });
+        else steps.push({ k: 'out', until: 0, dur, act: kid ? '公園で遊んでいる' : '公園でのんびりしている', pose: 'stand', yaw: r.next() * 6.283, leisure: true });
         steps.push({ k: 'go', to: home, by: 'auto', act: '公園から帰っている', leisure: true });
         end();
         return dur + (best * 2.6) / a.pace;
@@ -596,7 +615,7 @@ export class Life {
       const yard = H.kind === 'house' || H.kind === 'duplex' || H.kind === 'row';
       const kid = P.age < 13;
       const w: [string, number][] = [
-        ['stroll', (kid ? 0.3 : 1) + (has('walk') ? 3 : 0) + (P.age > 60 ? 1 : 0)], ['jog', P.age < 14 || P.age > 70 ? 0 : 0.1 + (has('jog') ? 3 : 0)], ['park', (kid ? 2 : 0.5) + (has('park') || has('fish') ? 3 : 0)],
+        ['stroll', (kid ? 0.3 : 1) + (has('walk') ? 3 : 0) + (P.age > 60 ? 1 : 0)], ['jog', P.age < 14 || P.age > 70 ? 0 : 0.1 + (has('jog') ? 3 : 0)], ['park', (kid ? 1.5 : 0.3) + (has('park') || has('fish') ? 2 : 0)],
         ['shop', light || !adult ? 0.2 : 1.2 + (has('shop') ? 3 : 0)], ['cafe', !adult ? 0.1 : 0.5 + (has('cafe') ? 3 : 0)], ['chat', P.age < 16 ? 0 : 0.2 + social * 0.8 + (has('chat') ? 3 : 0)],
         ['garden', !yard || P.age < 16 ? 0 : 0.5 + (has('garden') ? 3.5 : 0)], ['drive', !car || light ? 0 : 0.25 + (has('drive') ? 3 : 0)],
       ];
@@ -749,7 +768,12 @@ export class Life {
   private woke(a: Agent): void {
     const st = a.plan[a.pi];
     if (st && st.k === 'walk' && a.mode === WALKING) {
-      // Arrived.
+      // Arrived, still facing the way the walk went.
+      const p = a.path;
+      if (p && p.length >= 6) {
+        const n = p.length;
+        a.yaw = Math.atan2(-(p[n - 3] - p[n - 6]), p[n - 1] - p[n - 4]);
+      }
       a.path = a.cum = null;
       a.spot = st.to;
       a.leisure = false;
@@ -831,8 +855,9 @@ export class Life {
       else if (st.k === 'party') this.gather(a, st.chance);
       else if (st.k === 'drop') this.release(a);
       else if (st.k === 'meet') {
-        if (this.meet(a, st.home)) return;
-      } else if (st.k === 'go') {
+        if (!this.warming && this.meet(a, st.home)) return;
+      } else if (st.k === 'go' && this.warming) this.arriveAt(a, st);
+      else if (st.k === 'go') {
         // Turned into the walks, drives and rides it takes, which follow in the plan.
         a.plan.splice(a.pi, 1, ...this.expand(a, st));
         continue;
