@@ -2,6 +2,7 @@ import './style.css';
 import { MapView, Layers, USE_COLOR } from './debug/mapView';
 import { City, DEFAULT_CONFIG, generateCity } from './gen/city';
 import { CityView } from './view3d/cityView';
+import { lifePanel } from './view3d/lifePanel';
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('map') as HTMLCanvasElement;
@@ -18,7 +19,12 @@ function setMode(mode: '2d' | '3d'): void {
   document.getElementById('mode2d')!.classList.toggle('active', mode === '2d');
   document.getElementById('mode3d')!.classList.toggle('active', mode === '3d');
   if (mode === '3d') {
-    view3d ??= new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || undefined);
+    if (!view3d) {
+      // ?life=0 leaves the city empty of people; ?hour= is the time of Monday it starts at.
+      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || undefined, params.get('life') !== '0', Number(params.get('hour') ?? 8));
+      if (params.has('speed')) view3d.speed = Number(params.get('speed'));
+      lifePanel(view3d, document.getElementById('life')!);
+    }
     if (view3dSeed !== city.config.seed) view3d.setCity(city);
     view3dSeed = city.config.seed;
     // ?cam=x,y,height,targetX,targetY,targetHeight

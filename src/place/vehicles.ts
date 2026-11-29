@@ -19,9 +19,24 @@ export interface Vehicle {
   /** Colour of the body. */
   tint: number;
   where: 'stall' | 'drive' | 'kerb';
+  /** The lot whose space or drive it stands on, or the street whose kerb it stands at. */
+  lot?: number;
+  edge?: number;
+}
+/** Somewhere a car may be left that stands empty. */
+export interface FreeSpace {
+  x: number;
+  y: number;
+  h: number;
+  yaw: number;
+  where: Vehicle['where'];
+  lot?: number;
+  edge?: number;
 }
 export interface Vehicles {
   items: Vehicle[];
+  /** The marked spaces, drives and lengths of kerb nobody stands on. */
+  free: FreeSpace[];
   /** Cars by where they stand and by model, and how many places there were. */
   stats: { stall: number; drive: number; kerb: number; stalls: number; drives: number; kerbs: number; models: Record<string, number> };
 }
@@ -107,7 +122,8 @@ export function placeVehicles(city: City, buildings: Buildings, furniture: Stree
         }
     return false;
   };
-  const park = (where: Vehicle['where'], mix: Mix, x: number, y: number, h: number, yaw: number, slope: number, room: number, ...key: number[]): void => {
+  const free_: FreeSpace[] = [];
+  const park = (where: Vehicle['where'], mix: Mix, x: number, y: number, h: number, yaw: number, slope: number, room: number, at: { lot?: number; edge?: number }, ...key: number[]): void => {
     let id = weighted(mix, hash(seed, 9001, ...key));
     // What is too long for the place gives way to something shorter.
     for (let k = 0; CAR_SIZE.get(`vehicle/${id}`)!.len > room && k < 6; k++) id = weighted(mix, hash(seed, 9002, k, ...key));
@@ -120,7 +136,7 @@ export function placeVehicles(city: City, buildings: Buildings, furniture: Stree
     // The place at the kerb is set out for a car 2.1 m wide against the kerb: what is wider stands further out, not over the pavement.
     const across = (hash(seed, 9005, ...key) - 0.5) * (where === 'kerb' ? 0.16 : 0.3) - (where === 'kerb' ? Math.max(0, (CAR_SIZE.get(`vehicle/${id}`)!.wid - 2.1) / 2) : 0);
     const model = `vehicle/${id}`;
-    const v: Vehicle = { model, kind: 'car', x: x + c * along - s * across, y: y + s * along + c * across, h, yaw: yaw + (hash(seed, 9006, ...key) - 0.5) * 0.05, ...(Math.abs(slope) > 0.004 ? { slopeX: slope } : {}), tint, where };
+    const v: Vehicle = { model, kind: 'car', x: x + c * along - s * across, y: y + s * along + c * across, h, yaw: yaw + (hash(seed, 9006, ...key) - 0.5) * 0.05, ...(Math.abs(slope) > 0.004 ? { slopeX: slope } : {}), tint, where, ...at };
     if (where === 'kerb' && overMouth(v.x, v.y, v.yaw, CAR_SIZE.get(model)!.len)) return;
     if (!free(v)) return;
     items.push(v);
@@ -137,18 +153,22 @@ export function placeVehicles(city: City, buildings: Buildings, furniture: Stree
     const type = lot.site.type;
     if (sp.kind === 'drive') {
       stats.drives++;
-      if (hash(seed, 9010, sp.lot) < DRIVE[type]) park('drive', mixOf(type, lot.use), sp.x, sp.y, sp.h, sp.yaw + (hash(seed, 9011, sp.lot) < 0.25 ? Math.PI : 0), 0, 5.3, sp.lot, 1);
+      if (hash(seed, 9010, sp.lot) < DRIVE[type]) park('drive', mixOf(type, lot.use), sp.x, sp.y, sp.h, sp.yaw + (hash(seed, 9011, sp.lot) < 0.25 ? Math.PI : 0), 0, 5.3, { lot: sp.lot }, sp.lot, 1);
+      else free_.push({ x: sp.x, y: sp.y, h: sp.h, yaw: sp.yaw, where: 'drive', lot: sp.lot });
       return;
     }
     stats.stalls++;
     const full = (FULL[lot.use] ?? 0.5) * (0.6 + 0.8 * hash(seed, 9012, sp.lot));
     if (police.has(sp.lot) && hash(seed, 9015, i) < 0.55) {
-      park('stall', [['police', 1]], sp.x, sp.y, sp.h, sp.yaw + Math.PI, 0, 5.25, i, 4);
+      park('stall', [['police', 1]], sp.x, sp.y, sp.h, sp.yaw + Math.PI, 0, 5.25, { lot: sp.lot }, i, 4);
       return;
     }
-    if (hash(seed, 9013, i) >= full) return;
+    if (hash(seed, 9013, i) >= full) {
+      free_.push({ x: sp.x, y: sp.y, h: sp.h, yaw: sp.yaw, where: 'stall', lot: sp.lot });
+      return;
+    }
     // Most drive in forwards.
-    park('stall', mixOf(type, lot.use), sp.x, sp.y, sp.h, sp.yaw + (hash(seed, 9014, i) < 0.22 ? Math.PI : 0), 0, 5.25, i, 2);
+    park('stall', mixOf(type, lot.use), sp.x, sp.y, sp.h, sp.yaw + (hash(seed, 9014, i) < 0.22 ? Math.PI : 0), 0, 5.25, { lot: sp.lot }, i, 2);
   });
 
   // --- Along the kerb. ---
@@ -169,11 +189,14 @@ export function placeVehicles(city: City, buildings: Buildings, furniture: Stree
     if (near(k.x, k.y, 4.2)) return;
     // Some streets are fuller than others.
     const full = KERB[k.type] * (0.55 + 0.9 * hash(seed, 9020, k.edge, k.side));
-    if (hash(seed, 9021, i) >= full) return;
+    if (hash(seed, 9021, i) >= full) {
+      if (!overMouth(k.x, k.y, k.yaw, 4.6)) free_.push({ x: k.x, y: k.y, h: k.h + 0.01, yaw: k.yaw, where: 'kerb', edge: k.edge });
+      return;
+    }
     const mix: Mix = k.type === 'industrial' || (hash(seed, 9022, i) < (k.type === 'downtown' || k.type === 'midtown' ? 0.05 : k.cls === 'local' ? 0.008 : 0.03)) ? [...mixOf(k.type), ...TRUCKS.map((t) => [t, k.type === 'industrial' ? 4 : 40] as [string, number])] : mixOf(k.type);
-    park('kerb', mix, k.x, k.y, k.h + 0.01, k.yaw, k.slope, mix.length > 20 ? 7.2 : 5.9, i, 3);
+    park('kerb', mix, k.x, k.y, k.h + 0.01, k.yaw, k.slope, mix.length > 20 ? 7.2 : 5.9, { edge: k.edge }, i, 3);
   });
-  return { items, stats };
+  return { items, free: free_, stats };
 }
 
 /** Whether two cars stand in each other, with `margin` taken off the room each is given. */
