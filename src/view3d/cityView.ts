@@ -148,7 +148,7 @@ export class CityView {
       m.setPosition(it.x, it.h, it.y);
       return m;
     };
-    if (!slot && geos !== this.nearGeos) {
+    if (!slot && geos !== this.nearGeos && this.renderer.extensions.has('WEBGL_multi_draw')) {
       // Everything of one texture in a tile is drawn at once, whatever its model: the same meshes where they were, in far fewer draws.
       const batches = new Map<string, { p: Parts; it: Instance; id: string }[]>();
       for (const [k, list] of groups) {
