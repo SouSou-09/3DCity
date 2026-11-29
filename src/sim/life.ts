@@ -143,7 +143,8 @@ export class Life {
   }
   stats = { chats: 0, visits: 0, walks: 0, drives: 0, rides: 0, parties: 0, stuck: 0, cars: 0 };
 
-  constructor(readonly world: LifeWorld, pop?: Population) {
+  /** `start` is the hour of Monday the city wakes up to. */
+  constructor(readonly world: LifeWorld, pop?: Population, start = 7) {
     const { city, roads, open, furniture, vehicles } = world;
     this.seed = city.config.seed;
     this.pop = pop ?? populate(city, open.buildings);
@@ -218,6 +219,7 @@ export class Life {
         leisure: false, leader: -1, party: null, car: null, talkUntil: 0, pal: -1, chatAt: -1e9, slot: -1,
       });
     }
+    this.time = start * 3600;
     for (const a of this.agents) this.run(a);
   }
 

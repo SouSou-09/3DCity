@@ -13,7 +13,9 @@ import { CAR_SIZE } from '../assets/mesh/vehicles';
 import { Vehicle, Vehicles, placeVehicles } from '../place/vehicles';
 import { WATER_Y } from '../place/waterfront';
 import { bedTexture, groundMaterial, waterMaterial } from './ground';
+import { LifeView, Parts } from './lifeView';
 import { Materials } from './materials';
+import { Life } from '../sim/life';
 
 /** A catalogue model standing somewhere in the city. */
 interface Instance {
@@ -59,9 +61,24 @@ export class CityView {
   rail: RailModel | null = null;
   /** Parks, the waterfront and fences as placed. */
   open: OpenSpace | null = null;
+  /** Everyone who lives in the city, and how they are drawn. */
+  life: Life | null = null;
+  lifeView: LifeView | null = null;
+  /** How many seconds of the city's day pass in a second; 0 holds it still. */
+  speed = 30;
+  /** Person the camera keeps in view, or -1. */
+  follow = -1;
+  /** Where each parked car of the city is drawn: the instanced meshes and their slots, so it can be hidden while it is out. */
+  private carSlots = new Map<number, { mesh: THREE.InstancedMesh; i: number; m: THREE.Matrix4 }[]>();
+  private zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  private carIndex = new Map<object, number>();
+  /** Called with the person clicked on (-1: none) and the building, if a home was. */
+  onPick: ((person: number, building: number) => void) | null = null;
+  private ray = new THREE.Raycaster();
+  private downAt: [number, number] | null = null;
 
   /** `quality` scales the road textures (1 = full resolution). */
-  constructor(private canvas: HTMLCanvasElement, quality = 0.25) {
+  constructor(private canvas: HTMLCanvasElement, quality = 0.25, private withLife = true, private startHour = 8) {
     this.materials = new Materials(quality);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -75,10 +92,34 @@ export class CityView {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.enableDamping = true;
     window.addEventListener('resize', () => this.resize());
+    canvas.addEventListener('pointerdown', (e) => (this.downAt = [e.clientX, e.clientY]));
+    canvas.addEventListener('pointerup', (e) => {
+      if (!this.downAt || Math.hypot(e.clientX - this.downAt[0], e.clientY - this.downAt[1]) > 4 || e.button !== 0) return;
+      this.click(e.clientX, e.clientY);
+    });
   }
 
-  /** One instanced mesh per model, material and 800 m tile, so that what is out of view is skipped. */
-  private buildFurniture(items: Instance[], TILE = 800, geos = new Map<string, { geo: THREE.BufferGeometry; mat: THREE.Material; layer: number; tinted: boolean }[]>()): THREE.Group {
+  /** Geometry of a catalogue model, one per material, made once into `geos`. */
+  private partsOf(id: string, geos: Map<string, Parts[]> = this.nearGeos): Parts[] {
+    let parts = geos.get(id);
+    if (!parts) {
+      const spec = MODELS.find((s) => s.id === id);
+      if (!spec) throw new Error(`no model ${id}`);
+      parts = spec.build().parts.map((p) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(p.positions, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(p.normals, 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(p.uvs, 2));
+        geo.setIndex(p.indices);
+        return { geo, mat: this.materials.material(p.material, p.layer), layer: p.layer, tinted: p.material.startsWith('vehicle/paint') };
+      });
+      geos.set(id, parts);
+    }
+    return parts;
+  }
+
+  /** One instanced mesh per model, material and 800 m tile, so that what is out of view is skipped. `slot` hears where each item went. */
+  private buildFurniture(items: Instance[], TILE = 800, geos = new Map<string, Parts[]>(), slot?: (it: Instance, mesh: THREE.InstancedMesh, i: number) => void): THREE.Group {
     const groups = new Map<string, Instance[]>();
     for (const it of items) {
       const k = `${it.model}|${Math.floor(it.x / TILE)}|${Math.floor(it.y / TILE)}`;
@@ -92,23 +133,11 @@ export class CityView {
     const size = new THREE.Vector3();
     for (const [k, list] of groups) {
       const id = k.slice(0, k.indexOf('|'));
-      let parts = geos.get(id);
-      if (!parts) {
-        const spec = MODELS.find((s) => s.id === id);
-        if (!spec) throw new Error(`no model ${id}`);
-        parts = spec.build().parts.map((p) => {
-          const geo = new THREE.BufferGeometry();
-          geo.setAttribute('position', new THREE.Float32BufferAttribute(p.positions, 3));
-          geo.setAttribute('normal', new THREE.Float32BufferAttribute(p.normals, 3));
-          geo.setAttribute('uv', new THREE.Float32BufferAttribute(p.uvs, 2));
-          geo.setIndex(p.indices);
-          return { geo, mat: this.materials.material(p.material, p.layer), layer: p.layer, tinted: p.material.startsWith('vehicle/paint') };
-        });
-        geos.set(id, parts);
-      }
+      const parts = this.partsOf(id, geos);
       for (const p of parts) {
         const mesh = new THREE.InstancedMesh(p.geo, p.mat, list.length);
         list.forEach((it, i) => {
+          slot?.(it, mesh, i);
           m.makeRotationY(-it.yaw);
           if (it.scale || it.stretch) m.scale(size.set((it.scale ?? 1) * (it.stretch ?? 1), it.scale ?? 1, it.scale ?? 1));
           // Things that follow a grade are sheared, so that posts stay upright.
@@ -195,7 +224,14 @@ export class CityView {
       const lod = new THREE.LOD();
       const c = list.reduce((a, it) => [a[0] + it.x / list.length, a[1] + it.h / list.length, a[2] + it.y / list.length], [0, 0, 0]);
       lod.position.set(c[0], c[1], c[2]);
-      const near = this.buildFurniture(list, TILE, geos);
+      const record = (it: Instance, mesh: THREE.InstancedMesh, i: number): void => {
+        const v = this.carIndex.get(it);
+        if (v === undefined) return;
+        const slots = this.carSlots.get(v) ?? [];
+        slots.push({ mesh, i, m: new THREE.Matrix4() });
+        this.carSlots.set(v, slots);
+      };
+      const near = this.buildFurniture(list, TILE, geos, record);
       near.position.set(-c[0], -c[1], -c[2]);
       const far = new THREE.InstancedMesh(this.farCar.geo, this.farCar.mat, list.length);
       list.forEach((it, i) => {
@@ -205,6 +241,7 @@ export class CityView {
         m.setPosition(it.x - c[0], it.h - c[1], it.y - c[2]);
         far.setMatrixAt(i, m);
         far.setColorAt(i, tint.setHex(it.tint, THREE.SRGBColorSpace));
+        record(it, far, i);
       });
       far.instanceMatrix.needsUpdate = true;
       far.instanceColor!.needsUpdate = true;
@@ -250,7 +287,18 @@ export class CityView {
     this.content.add(this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
     this.content.add(this.buildNear(open.items.filter((it) => it.kind === 'prop')));
     this.vehicles = placeVehicles(city, open.buildings, this.furniture);
+    this.carSlots.clear();
+    this.carIndex = new Map(this.vehicles.items.map((v, i) => [v, i]));
     this.content.add(this.buildVehicles(this.vehicles.items));
+    this.lifeView?.dispose();
+    this.life = this.lifeView = null;
+    this.follow = -1;
+    if (this.withLife) {
+      const life = (this.life = new Life({ city, roads, open, furniture: this.furniture, vehicles: this.vehicles }, undefined, this.startHour));
+      life.onCar = (veh, shown) => this.showCar(veh, shown);
+      this.lifeView = new LifeView(this.materials, life, (id) => this.partsOf(id), this.farCar!);
+      this.content.add(this.lifeView.group);
+    }
     const s = city.config.size;
     const dt = city.districts.downtown.center;
     this.controls.target.set(dt.x, 0, dt.y);
@@ -336,6 +384,38 @@ export class CityView {
   }
 
   /** Puts the camera at a map position and height, looking at another (for reproducible screenshots). */
+  /** Hides a parked car of the city while it is out, and shows it again when it is back. */
+  private showCar(veh: number, shown: boolean): void {
+    for (const s of this.carSlots.get(veh) ?? []) {
+      if (!shown) s.mesh.getMatrixAt(s.i, s.m);
+      s.mesh.setMatrixAt(s.i, shown ? s.m : this.zero);
+      s.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+  /** Whoever or whatever home is under a point of the screen. */
+  private click(cx: number, cy: number): void {
+    if (!this.life || !this.lifeView || !this.open) return;
+    const rect = this.canvas.getBoundingClientRect();
+    this.ray.setFromCamera(new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1), this.camera);
+    const who = this.lifeView.pick(this.ray);
+    if (who >= 0) {
+      this.onPick?.(who, -1);
+      return;
+    }
+    // A building: the first thing the ray meets, and the footprint that holds it.
+    const hit = this.ray.intersectObject(this.content, true).find((h) => h.object.visible);
+    if (!hit) return this.onPick?.(-1, -1);
+    const [x, y] = [hit.point.x, hit.point.z];
+    const list = this.open.buildings.list;
+    let best = -1;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const [dx, dy] = [x - b.x, y - b.y];
+      const [u, v] = [dx * Math.cos(b.yaw) + dy * Math.sin(b.yaw), -dx * Math.sin(b.yaw) + dy * Math.cos(b.yaw)];
+      if (Math.abs(u) < b.hx + 0.6 && Math.abs(v) < b.hz + 0.6 && this.life.pop.byBuilding.has(i)) best = i;
+    }
+    this.onPick?.(-1, best);
+  }
   look(from: [number, number, number], to: [number, number, number]): void {
     this.camera.position.set(from[0], from[2], from[1]);
     this.controls.target.set(to[0], to[2], to[1]);
@@ -356,8 +436,22 @@ export class CityView {
     this.running = true;
     this.resize();
     this.renderer.setAnimationLoop(() => {
+      const dt = Math.min(0.1, this.clock.getDelta());
+      this.time.value += dt;
+      if (this.life && this.lifeView) {
+        if (this.speed > 0) this.life.step(dt * this.speed);
+        if (this.follow >= 0) {
+          // The camera keeps its distance and its angle, and moves with the person.
+          const w = this.life.whereIs(this.follow);
+          if (w) {
+            const d = new THREE.Vector3(w.x, w.h + 1, w.y).sub(this.controls.target);
+            this.controls.target.add(d);
+            this.camera.position.add(d);
+          }
+        }
+        this.lifeView.update(this.camera.position);
+      }
       this.controls.update();
-      this.time.value += Math.min(0.1, this.clock.getDelta());
       this.renderer.render(this.scene, this.camera);
     });
   }
