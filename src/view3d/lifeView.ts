@@ -252,7 +252,10 @@ export class LifeView {
     this.farCars.count = 0;
     this.carOf.clear();
     const life = this.life;
-    for (const car of life.traffic.cars.values()) {
+    // The cars and buses on the streets, and the trains on the line.
+    const bodies: { model: string; x: number; h: number; y: number; yaw: number; tint: number; people: number[]; phase: number }[] = [...life.traffic.cars.values()];
+    life.transit.eachUnit(ex, ez, CAR_FAR, (u, v) => bodies.push({ model: u.model, x: u.x, h: u.h, y: u.y, yaw: u.yaw, tint: v.tint, people: [], phase: PARKED }));
+    for (const car of bodies) {
       const d = Math.hypot(car.x - ex, car.h - ey, car.y - ez);
       if (d > CAR_FAR) continue;
       this.m.makeRotationY(-car.yaw).setPosition(car.x, car.h, car.y);

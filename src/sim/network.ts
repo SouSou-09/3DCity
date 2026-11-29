@@ -15,6 +15,9 @@ export interface Leg {
   a: number;
   b: number;
   x: number;
+  /** Which of the lanes the way it goes (0: nearest the kerb), and the one it should be in to take the next turn. */
+  lane?: number;
+  want?: number;
 }
 export interface Tree {
   /** For each node the edge to take towards the destination (-1: none), and how far it is. */
@@ -37,6 +40,8 @@ export class Network {
   readonly walkable: Uint8Array;
   /** Junction of each node, or -1. */
   readonly junction: Int32Array;
+  /** The lanes each way along each street (edge * 2, +1 against it): across-positions from the kerb inwards. */
+  readonly lanes: number[][] = [];
   private trees = new Map<number, Tree>();
   private grid = new Map<number, number[]>();
   private readonly CELL = 40;
@@ -61,6 +66,8 @@ export class Network {
         // A street swallowed by a junction still joins its two ends.
         this.walkable[i] = e.cls === 'highway' || e.cls === 'ramp' ? 0 : 1;
         if (e.cls !== 'path') this.laneX[i * 2] = this.laneX[i * 2 + 1] = 0;
+        this.lanes[i * 2] = [this.laneX[i * 2]];
+        this.lanes[i * 2 + 1] = [this.laneX[i * 2 + 1]];
         return;
       }
       const line = new Float32Array(src.length * 3);
@@ -84,12 +91,17 @@ export class Network {
       this.walkable[i] = e.cls === 'highway' || e.cls === 'ramp' ? 0 : 1;
       if (e.cls === 'path') this.walkX[i * 2] = this.walkX[i * 2 + 1] = 0;
       // Traffic keeps right: the lane nearest the kerb each way, and the one lane of an alley both ways.
+      const [fw, bw]: number[][] = [[], []];
       for (const l of lay.lanes) {
         if (l.lane.kind !== 'drive') continue;
         const mid = (l.x0 + l.x1) / 2;
+        if (l.lane.dir > 0) fw.push(mid);
+        else if (l.lane.dir < 0) bw.push(mid);
         if (l.lane.dir >= 0) this.laneX[i * 2] = mid;
         if (l.lane.dir <= 0 && Number.isNaN(this.laneX[i * 2 + 1])) this.laneX[i * 2 + 1] = mid;
       }
+      this.lanes[i * 2] = fw.length > 1 ? fw.sort((p, q) => Math.abs(q) - Math.abs(p)) : [this.laneX[i * 2]];
+      this.lanes[i * 2 + 1] = bw.length > 1 ? bw.sort((p, q) => Math.abs(q) - Math.abs(p)) : [this.laneX[i * 2 + 1]];
       for (let k = 0; k < src.length; k++) {
         const key = Math.floor(src[k][0] / this.CELL) * 4096 + Math.floor(src[k][2] / this.CELL);
         const list = this.grid.get(key);
@@ -263,13 +275,14 @@ export class Network {
   }
 
   /** Streets to follow from one kerb to another; lanes for cars, pavements for people. Null if there is no way. */
-  legs(mode: Mode, from: Kerb, to: Kerb): Leg[] | null {
+  /** For cars, `arrive` asks to come along the last street in the lane on that side of it. */
+  legs(mode: Mode, from: Kerb, to: Kerb, arrive?: 1 | -1): Leg[] | null {
     const g = this.city.graph;
     const xOf = (edge: number, forward: boolean, side: 1 | -1): number => (mode === 'drive' ? this.laneX[edge * 2 + (forward ? 0 : 1)] : this.walkX[edge * 2 + (side > 0 ? 1 : 0)]);
     if (from.edge === to.edge) {
       const fwd = to.s >= from.s;
       const x = xOf(from.edge, fwd, from.side);
-      if (mode === 'walk' || !Number.isNaN(x)) return [{ edge: from.edge, a: from.s, b: to.s, x }];
+      if (mode === 'walk' || (!Number.isNaN(x) && (!arrive || (Math.sign(x) || 1) === arrive))) return [{ edge: from.edge, a: from.s, b: to.s, x }];
     }
     const [ef, et] = [g.edges[from.edge], g.edges[to.edge]];
     // Leave by whichever end of the street gives the shorter way, and arrive by whichever end is reached first.
@@ -277,7 +290,8 @@ export class Network {
     for (const out of [ef.a, ef.b]) {
       if (mode === 'drive' && Number.isNaN(this.laneX[from.edge * 2 + (out === ef.b ? 0 : 1)])) continue;
       for (const into of [et.a, et.b]) {
-        if (mode === 'drive' && Number.isNaN(this.laneX[to.edge * 2 + (into === et.a ? 0 : 1)])) continue;
+        const xIn = this.laneX[to.edge * 2 + (into === et.a ? 0 : 1)];
+        if (mode === 'drive' && (Number.isNaN(xIn) || (arrive && (Math.sign(xIn) || 1) !== arrive))) continue;
         const d = this.tree(mode, into).dist[out];
         if (!Number.isFinite(d)) continue;
         const unit = mode === 'walk' ? 1 : 1 / this.speed[from.edge];

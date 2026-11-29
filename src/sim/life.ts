@@ -8,6 +8,8 @@ import { FreeSpace, Vehicles } from '../place/vehicles';
 import { Kerb, Network } from './network';
 import { HOBBY_NAME, Home, JOBS, Place, PlaceKind, Population, Resident, natureOf, populate } from './residents';
 import { Car, Space, Traffic } from './traffic';
+import { Halt, Transit, Trip } from './transit';
+import { RailModel } from '../place/railModel';
 
 export type PoseKind = 'walk' | 'jog' | 'stand' | 'talk' | 'sit' | 'garden';
 export const POSE_KINDS: PoseKind[] = ['walk', 'jog', 'stand', 'talk', 'sit', 'garden'];
@@ -29,7 +31,7 @@ type Step =
   | { k: 'go'; to: Dest; by: 'auto' | 'walk' | 'car'; act: string; jog?: boolean; leisure?: boolean; direct?: boolean }
   | { k: 'walk'; to: Spot; arrive: number; act: string; jog?: boolean; leisure?: boolean; direct?: boolean }
   | { k: 'drive'; near: Spot; lot: number; home?: boolean; act: string }
-  | { k: 'hide'; dur: number; to: Spot; act: string }
+  | { k: 'ride'; trip: Trip; act: string; wait: string; off: Spot }
   | { k: 'meet'; home: number }
   | { k: 'party'; chance: number }
   | { k: 'drop' }
@@ -91,6 +93,8 @@ export interface LifeWorld {
   open: OpenSpace;
   furniture: StreetFurniture;
   vehicles: Vehicles;
+  /** The stations as built, for the trains; without it no trains run. */
+  rail?: RailModel;
 }
 const DAY = 86400;
 const DAYS = ['月', '火', '水', '木', '金', '土', '日'];
@@ -122,7 +126,8 @@ export class Life {
   private homeGrid = new Map<number, number[]>();
   private benches: { x: number; y: number; h: number; yaw: number; busy: boolean; park: number }[] = [];
   private benchGrid = new Map<number, number[]>();
-  private stops: { x: number; y: number; h: number; edge: number }[] = [];
+  private stops: Halt[] = [];
+  readonly transit: Transit;
   /** The parked car each household keeps (-1: none), and the car while it is out. */
   readonly homeCar: Int32Array;
   private carOut: (Car | null)[] = [];
@@ -141,7 +146,7 @@ export class Life {
     this.stats.stuck++;
     this.why[why] = (this.why[why] ?? 0) + 1;
   }
-  stats = { chats: 0, visits: 0, walks: 0, drives: 0, rides: 0, parties: 0, stuck: 0, cars: 0 };
+  stats = { chats: 0, visits: 0, walks: 0, drives: 0, rides: 0, parties: 0, stuck: 0, cars: 0, walkedOn: 0 };
 
   /** `start` is the hour of Monday the city wakes up to. */
   constructor(readonly world: LifeWorld, pop?: Population, start = 7) {
@@ -171,7 +176,10 @@ export class Life {
       const k = Math.floor(b.x / 120) * 4096 + Math.floor(b.y / 120);
       this.benchGrid.set(k, [...(this.benchGrid.get(k) ?? []), i]);
     });
-    for (const s of city.stations) this.stops.push({ x: s.x, y: s.y, h: open.site.heightAt(s.x, s.y), edge: -1 });
+    this.transit = new Transit(this.net, this.traffic, this.stops, city, roads, world.rail, (x, y) => open.site.heightAt(x, y), {
+      board: (id) => this.boarded(id),
+      alight: (id) => this.alighted(id),
+    }, this.seed);
     // Places to leave a car.
     this.free = vehicles.free;
     this.taken = new Uint8Array(this.free.length);
@@ -305,6 +313,7 @@ export class Life {
     for (let k = 0; k < n; k++) {
       this.time += dt / n;
       this.traffic.step(dt / n);
+      this.transit.step(dt / n);
       while (this.heapT.length && this.heapT[0] <= this.time) {
         const t = this.heapT[0];
         const a = this.agents[this.pop1()];
@@ -753,15 +762,6 @@ export class Life {
         }
     return best;
   }
-  private nearestStop(x: number, y: number): number {
-    let [best, d] = [-1, 900];
-    this.stops.forEach((s, i) => {
-      const dd = Math.hypot(s.x - x, s.y - y);
-      if (dd < d) [best, d] = [i, dd];
-    });
-    return best;
-  }
-
   // --- Carrying the plans out ---
   private setMode(a: Agent, mode: number): void {
     const was = a.mode === WALKING || a.mode === STANDING;
@@ -803,11 +803,10 @@ export class Life {
     } else if (st && st.k === 'out') {
       if (st.seat !== undefined) this.benches[st.seat].busy = false;
       a.leisure = false;
-    } else if (st && st.k === 'hide') {
-      a.spot = st.to;
-      a.at = -2;
-      this.setMode(a, STANDING);
-      a.pose = 'stand';
+    } else if (st && st.k === 'ride') {
+      // Waited too long: walks the rest of the way instead.
+      this.transit.cancel(a.id);
+      this.stats.walkedOn++;
     }
     a.pi++;
     this.run(a);
@@ -909,11 +908,16 @@ export class Life {
         return;
       } else if (st.k === 'drive') {
         if (this.drive(a, st)) return;
-      } else if (st.k === 'hide') {
-        a.act = st.act;
-        this.setMode(a, RIDING);
-        this.stats.rides++;
-        this.schedule(a, this.time + st.dur);
+      } else if (st.k === 'ride') {
+        a.act = st.wait;
+        if (a.mode === INSIDE) {
+          a.spot = this.here(a);
+          a.at = -2;
+        }
+        this.setMode(a, STANDING);
+        a.pose = 'stand';
+        this.transit.wait(st.trip, [a.id, ...(a.party ?? [])]);
+        this.schedule(a, this.time + 2700);
         return;
       }
       a.pi++;
@@ -925,6 +929,26 @@ export class Life {
     this.goHome(a);
     this.schedule(a, this.time + 3600);
     void H;
+  }
+  /** On board: off the street and into the bus or train, until it reaches the stop. */
+  private boarded(id: number): void {
+    const a = this.agents[id];
+    const st = a.plan[a.pi];
+    a.wake = NaN;
+    if (st && st.k === 'ride') a.act = st.act;
+    a.spot = null;
+    this.setMode(a, RIDING);
+    this.stats.rides++;
+  }
+  private alighted(id: number): void {
+    const a = this.agents[id];
+    const st = a.plan[a.pi];
+    if (st && st.k === 'ride') a.spot = st.off;
+    a.at = -2;
+    this.setMode(a, STANDING);
+    a.pose = 'stand';
+    a.pi++;
+    this.run(a);
   }
   private paceOf(a: Agent, jog: boolean): number {
     let pace = jog ? 2.6 + 0.6 * hash(this.seed, 5504, a.id) : a.pace;
@@ -985,21 +1009,18 @@ export class Life {
       ];
     }
     if (by === 'ride') {
-      const [s0, s1] = [this.nearestStop(from.x, from.y), this.nearestStop(to.x, to.y)];
-      if (s0 >= 0 && s1 >= 0 && s0 !== s1) {
-        const [A, B] = [this.stops[s0], this.stops[s1]];
-        const r = hash(this.seed, 5505, a.id, Math.floor(this.time));
-        const stand = (s: { x: number; y: number; h: number; edge: number }, k: number): Spot => {
+      const trip = this.transit.plan(from.x, from.y, to.x, to.y);
+      if (trip) {
+        const stand = (s: Halt, k: number): Spot => {
           const spot = this.spotAt(s.x, s.y, s.h, s.edge);
-          // People spread out along the pavement by the stop.
+          // People spread out along the pavement by the stop, or along the platform.
           const ang = hash(this.seed, 5506, a.id, k) * 6.283;
           return { ...spot, x: s.x + Math.cos(ang) * 1.6 * hash(this.seed, 5507, a.id, k), y: s.y + Math.sin(ang) * 1.6 * hash(this.seed, 5507, a.id, k) };
         };
-        const train = s0 >= this.stops.length - this.world.city.stations.length;
+        const train = trip.train;
         return [
-          { k: 'walk', to: stand(A, 0), arrive: -2, act: train ? '駅へ歩いている' : 'バス停へ歩いている' },
-          { k: 'out', until: 0, dur: 60 + r * 420, act: train ? '駅で電車を待っている' : 'バスを待っている', pose: 'stand' },
-          { k: 'hide', dur: 120 + Math.hypot(A.x - B.x, A.y - B.y) / 7, to: stand(B, 1), act: train ? '電車に乗っている' : 'バスに乗っている' },
+          { k: 'walk', to: stand(trip.A, 0), arrive: -2, act: train ? '駅へ歩いている' : 'バス停へ歩いている' },
+          { k: 'ride', trip, wait: train ? '駅で電車を待っている' : 'バスを待っている', act: train ? '電車に乗っている' : 'バスに乗っている', off: stand(trip.B, 1) },
           walk,
         ];
       }
@@ -1249,12 +1270,28 @@ export class Life {
         fn(s);
       });
     }
+    // Those on the buses and trains, in their seats or standing.
+    this.transit.eachRider(cx, cy, r, (id, x, h, y, yaw, sit) => {
+      const a = this.agents[id];
+      s.id = id;
+      [s.x, s.h, s.y, s.yaw] = [x, h, y, yaw];
+      s.pose = sit ? 'sit' : 'stand';
+      s.phase = 0;
+      s.bag = a.bag;
+      s.dress = a.dress;
+      fn(s);
+    });
   }
   /** Where someone is, if they can be seen. */
   whereIs(id: number): Seen | null {
     let a = this.agents[id];
     if (a.mode === FOLLOWING) a = this.agents[a.leader];
     if (a.mode === IN_CAR && a.car) return { id, x: a.car.x, h: a.car.h, y: a.car.y, yaw: 0, pose: 'sit', phase: 0, bag: false, dress: 0 };
+    if (a.mode === RIDING) {
+      const v = this.transit.vehicleOf(a.id);
+      const u = v?.units[Math.floor(v.units.length / 2)];
+      return u ? { id, x: u.x, h: u.h, y: u.y, yaw: 0, pose: 'sit', phase: 0, bag: false, dress: 0 } : null;
+    }
     if (a.mode !== WALKING && a.mode !== STANDING) return null;
     const s = { ...this.q };
     this.locate(a, s);

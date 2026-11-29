@@ -267,4 +267,14 @@ for (const [id, label, bg, stripe, name, ink] of BOXES)
     return a.done(s, 0.3);
   }, { density: 128 });
 
+// Buses and trains.
+add('steel', '電車の車体 ステンレス', [1, 1], (t, s) => paint(t, s, [0.74, 0.76, 0.78], { rough: 0.32, metal: 0.7, wear: 0.03, chips: 0 }), { tile: 'xy', density: 96, reflect: 0.45 });
+add('transit-floor', 'バス・電車の床', [1, 1], (t, s) => paint(t, s, [0.36, 0.37, 0.39], { rough: 0.85, wear: 0.2, chips: 0 }), { tile: 'xy', density: 64 });
+add('transit-seat', 'バス・電車の座席 モケット', [1, 1], (t, s) => paint(t, s, [0.2, 0.3, 0.52], { rough: 0.95, wear: 0.15, chips: 0 }), { tile: 'xy', density: 64 });
+add('dest-sign', '行先表示 LED', [1.6, 0.25], (t, s) => {
+  const a = new Art(t, [0.02, 0.02, 0.02], 0.4);
+  a.text([1, 0.62, 0.12], 'CITY CENTRAL', 0.8, 0.125, 0.15, { weight: 0.12, fit: 1.4 });
+  return a.done(s, 0.02);
+}, { density: 256, emissive: 0.9 });
+
 export const VEHICLE_TEXTURES: readonly TextureSpec[] = list;

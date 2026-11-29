@@ -64,13 +64,13 @@ const region = (part: VehiclePart, inset = 0.006): [number, number][] => {
 const DIRS: Record<string, V3> = { front: [1, 0, 0], back: [-1, 0, 0], up: [0, 1, 0], down: [0, -1, 0], left: [0, 0, -1], right: [0, 0, 1] };
 type Dir = keyof typeof DIRS;
 /** Quad in one paint with its texture laid flat across the way it faces. */
-function skin(b: MeshBuilder, mat: string, p: [V3, V3, V3, V3], dir: Dir | V3): void {
+export function skin(b: MeshBuilder, mat: string, p: [V3, V3, V3, V3], dir: Dir | V3): void {
   const d = typeof dir === 'string' ? DIRS[dir] : dir;
   const ax = Math.abs(d[1]) >= Math.abs(d[0]) && Math.abs(d[1]) >= Math.abs(d[2]) ? [0, 2] : Math.abs(d[2]) >= Math.abs(d[0]) ? [0, 1] : [2, 1];
   b.quadFacing(mat, p[0], p[1], p[2], p[3], d, p.map((q) => [q[ax[0]], q[ax[1]]] as [number, number]));
 }
 /** Quad showing one of the parts: bottom left, bottom right, top right, top left as it is looked at. */
-function part(b: MeshBuilder, name: VehiclePart, p: [V3, V3, V3, V3], dir: Dir | V3): void {
+export function part(b: MeshBuilder, name: VehiclePart, p: [V3, V3, V3, V3], dir: Dir | V3): void {
   b.quadFacing(PARTS, p[0], p[1], p[2], p[3], typeof dir === 'string' ? DIRS[dir] : dir, region(name));
 }
 /** Upright rectangle of a part on the front (+1) or back (-1) of the car, centred at (x, y, z). */
@@ -103,7 +103,7 @@ export function shell(b: MeshBuilder, mat: string, c: V3, half: V3, skip = ''): 
   if (!skip.includes('u')) skin(b, mat, [P(-1, 1, 1), P(1, 1, 1), P(1, 1, -1), P(-1, 1, -1)], 'up');
 }
 
-function wheel(b: MeshBuilder, kind: CarSpec['wheel'], x: number, r: number, zIn: number, zOut: number): void {
+export function wheel(b: MeshBuilder, kind: CarSpec['wheel'], x: number, r: number, zIn: number, zOut: number): void {
   const side = Math.sign(zOut);
   const N = 12;
   const [u0, v0, u1, v1] = VEHICLE_PARTS[`wheel-${kind}`];
