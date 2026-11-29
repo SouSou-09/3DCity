@@ -168,7 +168,7 @@ export class Transit {
           run += Math.hypot(q.x - s.x, q.y - s.y) * 1.25;
         }
         line.halts.push(s);
-        line.spaces.push({ x: p[0], y: p[2], h: p[1], yaw: Math.atan2(fwd * p[4], fwd * p[3]), edge: kb2.edge });
+        line.spaces.push({ x: p[0], y: p[2], h: p[1], yaw: Math.atan2(fwd * p[4], fwd * p[3]), edge: kb2.edge, side: kb2.side });
         line.at.push(run);
       });
       const [f, l] = [stops[seq[0]], stops[seq[seq.length - 1]]];

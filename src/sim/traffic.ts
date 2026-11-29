@@ -9,6 +9,8 @@ export interface Space {
   yaw: number;
   /** Street it is reached from, if known. */
   edge: number;
+  /** Side of that street it stands on (sign of the lane's across-position), if it must be reached driving that way. */
+  side?: 1 | -1;
 }
 export const PARKED = 0;
 export const LEAVING = 1;
@@ -168,7 +170,7 @@ export class Traffic {
     const from = net.kerb(car.x, car.y, 'drive', car.legs.length ? car.legs[car.legs.length - 1].edge : -1);
     const to = net.kerb(dest.x, dest.y, 'drive', dest.edge);
     if (!from || !to) return this.fail('kerb');
-    const legs = net.legs('drive', from, to);
+    const legs = (dest.side ? net.legs('drive', from, to, dest.side) : null) ?? net.legs('drive', from, to);
     if (!legs) return this.fail('noroute');
     if (!legs.length || legs.some((l) => Number.isNaN(l.x))) return this.fail('nolane');
     // Join the lane a little ahead of the space, and leave it a little short of the one driven to.

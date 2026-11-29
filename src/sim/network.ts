@@ -275,13 +275,14 @@ export class Network {
   }
 
   /** Streets to follow from one kerb to another; lanes for cars, pavements for people. Null if there is no way. */
-  legs(mode: Mode, from: Kerb, to: Kerb): Leg[] | null {
+  /** For cars, `arrive` asks to come along the last street in the lane on that side of it. */
+  legs(mode: Mode, from: Kerb, to: Kerb, arrive?: 1 | -1): Leg[] | null {
     const g = this.city.graph;
     const xOf = (edge: number, forward: boolean, side: 1 | -1): number => (mode === 'drive' ? this.laneX[edge * 2 + (forward ? 0 : 1)] : this.walkX[edge * 2 + (side > 0 ? 1 : 0)]);
     if (from.edge === to.edge) {
       const fwd = to.s >= from.s;
       const x = xOf(from.edge, fwd, from.side);
-      if (mode === 'walk' || !Number.isNaN(x)) return [{ edge: from.edge, a: from.s, b: to.s, x }];
+      if (mode === 'walk' || (!Number.isNaN(x) && (!arrive || (Math.sign(x) || 1) === arrive))) return [{ edge: from.edge, a: from.s, b: to.s, x }];
     }
     const [ef, et] = [g.edges[from.edge], g.edges[to.edge]];
     // Leave by whichever end of the street gives the shorter way, and arrive by whichever end is reached first.
@@ -289,7 +290,8 @@ export class Network {
     for (const out of [ef.a, ef.b]) {
       if (mode === 'drive' && Number.isNaN(this.laneX[from.edge * 2 + (out === ef.b ? 0 : 1)])) continue;
       for (const into of [et.a, et.b]) {
-        if (mode === 'drive' && Number.isNaN(this.laneX[to.edge * 2 + (into === et.a ? 0 : 1)])) continue;
+        const xIn = this.laneX[to.edge * 2 + (into === et.a ? 0 : 1)];
+        if (mode === 'drive' && (Number.isNaN(xIn) || (arrive && (Math.sign(xIn) || 1) !== arrive))) continue;
         const d = this.tree(mode, into).dist[out];
         if (!Number.isFinite(d)) continue;
         const unit = mode === 'walk' ? 1 : 1 / this.speed[from.edge];
