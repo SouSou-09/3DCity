@@ -1,6 +1,6 @@
 import { Noise2D } from '../core/noise';
 import { Rng } from '../core/rng';
-import { pointSeg, resample } from '../core/geom';
+import { resample } from '../core/geom';
 import { Vec2, clamp, fromAngle, mix, perp, smoothstep } from '../core/vec2';
 
 export interface Terrain {
@@ -234,36 +234,55 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
   const hill = new Float32Array(n * n);
   const height = new Float32Array(n * n);
   const lastSeg = river.length - 1;
+  // pointSeg for the many cells, without making an object for each: the distance, with how far along in segT.
+  let segT = 0;
+  let near = 0;
+  const nearSt = streams.map(() => 0);
+  const segDist = (px: number, py: number, a: Vec2, b: Vec2): number => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    let t = l2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    segT = t;
+    return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
+  };
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = i * cell;
       const y = j * cell;
       const k = j * n + i;
-      let best = Infinity;
+      // Start from just above the distance to the piece nearest the last cell: it only skips pieces further than that,
+      // and the nearest piece is still the first one at the least distance.
+      let best = lastSeg > 0 ? segDist(x, y, river[near], river[near + 1]) * (1 + 1e-12) + 1e-9 : Infinity;
       let bestS = 0;
       for (let s = 0; s < lastSeg; s++) {
         const a = river[s];
         // cheap reject
         if (Math.abs(a.x - x) - 16 > best || Math.abs(a.y - y) - 16 > best) continue;
-        const r = pointSeg(x, y, a, river[s + 1]);
-        if (r.d < best) {
-          best = r.d;
-          bestS = s + r.t;
+        const d = segDist(x, y, a, river[s + 1]);
+        if (d < best) {
+          best = d;
+          bestS = s + segT;
         }
       }
+      near = Math.min(lastSeg - 1, Math.floor(bestS));
       let bank = best - halfWidth(bestS / lastSeg);
-      for (const st of streams) {
-        let bs = Infinity;
+      for (let si = 0; si < streams.length; si++) {
+        const st = streams[si];
+        const q0 = nearSt[si];
+        let bs = st.length > 1 ? segDist(x, y, st[q0], st[q0 + 1]) * (1 + 1e-12) + 1e-9 : Infinity;
         let bt = 0;
         for (let q = 0; q + 1 < st.length; q++) {
           const a = st[q];
           if (Math.abs(a.x - x) - 16 > bs || Math.abs(a.y - y) - 16 > bs) continue;
-          const r = pointSeg(x, y, a, st[q + 1]);
-          if (r.d < bs) {
-            bs = r.d;
-            bt = q + r.t;
+          const d = segDist(x, y, a, st[q + 1]);
+          if (d < bs) {
+            bs = d;
+            bt = q + segT;
           }
         }
+        nearSt[si] = Math.max(0, Math.min(st.length - 2, Math.floor(bt)));
         // Widest at the confluence, a brook at the source.
         bank = Math.min(bank, bs - mix(12, 8, bt / (st.length - 1)));
       }

@@ -156,9 +156,13 @@ export class Life {
     this.net = new Network(city, roads);
     this.traffic = new Traffic(this.net);
     for (const p of this.pop.places) {
-      this.byKind.set(p.kind, [...(this.byKind.get(p.kind) ?? []), p]);
+      const same = this.byKind.get(p.kind);
+      if (same) same.push(p);
+      else this.byKind.set(p.kind, [p]);
       const k = Math.floor(p.x / 200) * 4096 + Math.floor(p.y / 200);
-      this.placeGrid.set(k, [...(this.placeGrid.get(k) ?? []), p.id]);
+      const cell = this.placeGrid.get(k);
+      if (cell) cell.push(p.id);
+      else this.placeGrid.set(k, [p.id]);
     }
     for (const h of this.pop.homes) {
       const k = Math.floor(h.x / 80) * 4096 + Math.floor(h.y / 80);
@@ -353,20 +357,46 @@ export class Life {
     if (a.mode === INSIDE || !a.spot) return a.at >= 0 ? this.placeSpot(this.pop.places[a.at]) : this.homeSpot(this.pop.homes[this.pop.people[a.id].home]);
     return a.spot;
   }
+  private kindGrids = new Map<string, Map<number, number[]>>();
+  private closestAt = new Map<string, number[]>();
+  /** The grid of places, of those kinds only. */
+  private kindGrid(kinds: PlaceKind[]): Map<number, number[]> {
+    const key = kinds.join();
+    let g = this.kindGrids.get(key);
+    if (!g) {
+      g = new Map();
+      for (const [k, ids] of this.placeGrid) {
+        const some = ids.filter((id) => kinds.includes(this.pop.places[id].kind));
+        if (some.length) g.set(k, some);
+      }
+      this.kindGrids.set(key, g);
+    }
+    return g;
+  }
   private nearOf(h: Home): { shops: number[]; food: number[]; homes: number[]; parks: number[]; church: number } {
     let n = this.near.get(h.id);
     if (n) return n;
     const closest = (kinds: PlaceKind[], count: number): number[] => {
+      // Homes of a building share a door, and so what is nearest it.
+      const key = `${h.x},${h.y},${kinds.join()},${count}`;
+      const known = this.closestAt.get(key);
+      if (known) return known.slice();
+      const found = nearest(kinds, count);
+      this.closestAt.set(key, found);
+      return found.slice();
+    };
+    const nearest = (kinds: PlaceKind[], count: number): number[] => {
       // Rings of cells outwards from the home, until enough are found that nothing further out could be nearer.
       const list: [number, number][] = [];
       const [cx, cy] = [Math.floor(h.x / 200), Math.floor(h.y / 200)];
+      const grid = this.kindGrid(kinds);
       for (let r = 0; r <= 25; r++) {
         for (let i = -r; i <= r; i++)
-          for (let j = -r; j <= r; j++) {
-            if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
-            for (const id of this.placeGrid.get((cx + i) * 4096 + cy + j) ?? []) {
+          // The ring only: all of the first and last columns, the top and bottom cells of the others.
+          for (let j = -r; j <= r; j += Math.abs(i) === r || r === 0 ? 1 : 2 * r) {
+            for (const id of grid.get((cx + i) * 4096 + cy + j) ?? []) {
               const p = this.pop.places[id];
-              if (kinds.includes(p.kind)) list.push([Math.hypot(p.x - h.x, p.y - h.y) * (p.kind === 'bigbox' ? 0.5 : 1), id]);
+              list.push([Math.hypot(p.x - h.x, p.y - h.y) * (p.kind === 'bigbox' ? 0.5 : 1), id]);
             }
           }
         if (list.length >= count && list.filter((e) => e[0] <= r * 200).length >= count) break;

@@ -31,6 +31,66 @@ export class Materials {
   /** `quality` scales the texture resolution (1 = full). */
   constructor(private quality: number) {}
 
+  private workers: Worker[] | null = null;
+  private idle: Worker[] = [];
+  private starts = new Map<Worker, () => void>();
+  private queue: { id: string; done: () => void }[] = [];
+  private waiting = new Map<string, Promise<void>>();
+
+  /** Starts making these textures on other threads; resolves once they are all in the cache. What is asked for before then is made here instead. */
+  prefetch(ids: Iterable<string>): Promise<void> {
+    if (typeof Worker === 'undefined') return Promise.resolve();
+    if (!this.workers) {
+      const n = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+      this.workers = Array.from({ length: n }, () => {
+        const w = new Worker(new URL('./texWorker.ts', import.meta.url), { type: 'module' });
+        let job: { id: string; done: () => void } | undefined;
+        const next = (): void => {
+          job = this.queue.shift();
+          if (job) w.postMessage({ id: job.id, scale: this.quality });
+          else this.idle.push(w);
+        };
+        w.onmessage = (e: MessageEvent<{ id: string; scale: number; d: TextureData }>) => {
+          const key = `${e.data.id}@${e.data.scale}`;
+          if (!this.cache.has(key)) this.cache.set(key, e.data.d);
+          this.waiting.delete(key);
+          job?.done();
+          next();
+        };
+        // A thread that fails is dropped and leaves its texture to be made here; with none left, so does everything still queued.
+        w.onerror = () => {
+          const left = job ? [job] : [];
+          job = undefined;
+          this.idle = this.idle.filter((o) => o !== w);
+          this.starts.delete(w);
+          w.terminate();
+          if (!this.starts.size) left.push(...this.queue.splice(0));
+          for (const j of left) {
+            this.waiting.delete(`${j.id}@${this.quality}`);
+            j.done();
+          }
+        };
+        this.starts.set(w, next);
+        return w;
+      });
+      this.idle = [...this.workers];
+    }
+    const jobs: Promise<void>[] = [];
+    for (const id of ids) {
+      const key = `${id}@${this.quality}`;
+      if (this.cache.has(key)) continue;
+      let p = this.waiting.get(key);
+      if (!p) {
+        p = new Promise<void>((done) => this.queue.push({ id, done }));
+        this.waiting.set(key, p);
+      }
+      jobs.push(p);
+    }
+    if (!this.starts.size) for (const j of this.queue.splice(0)) this.waiting.delete(`${j.id}@${this.quality}`), j.done();
+    while (this.idle.length && this.queue.length) this.starts.get(this.idle.pop()!)!();
+    return Promise.all(jobs).then(() => undefined);
+  }
+
   data(id: string, scale: number): TextureData {
     const key = `${id}@${scale}`;
     let d = this.cache.get(key);
@@ -94,6 +154,7 @@ export class Materials {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(p.uvs, 2));
       geo.setIndex(p.indices);
       const mesh = new THREE.Mesh(geo, this.material(p.material, p.layer));
+      mesh.name = p.material;
       mesh.renderOrder = p.layer;
       mesh.castShadow = p.layer === 0;
       mesh.receiveShadow = true;

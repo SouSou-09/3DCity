@@ -39,8 +39,11 @@ export interface ModelData {
 /** Collects triangles per material. UVs are given in metres and divided by the texture's size. */
 export class MeshBuilder {
   private parts = new Map<string, MeshPart & { mw: number; mh: number }>();
+  private last: (MeshPart & { mw: number; mh: number }) | null = null;
 
   part(material: string, layer = 0): MeshPart & { mw: number; mh: number } {
+    // Most calls in a row add to the same part.
+    if (this.last && this.last.material === material && this.last.layer === layer) return this.last;
     const key = `${material}#${layer}`;
     let p = this.parts.get(key);
     if (!p) {
@@ -48,7 +51,7 @@ export class MeshBuilder {
       p = { material, layer, positions: [], normals: [], uvs: [], indices: [], mw: spec.meters[0], mh: spec.meters[1] };
       this.parts.set(key, p);
     }
-    return p;
+    return (this.last = p);
   }
 
   /** Quad a-b-c-d, counter-clockwise seen from the front. uv in metres, or null for a planar guess. */
@@ -56,26 +59,41 @@ export class MeshBuilder {
     let n = normal;
     if (!n) {
       // Fall back to the opposite corner when a, b and d are collinear; drop quads without area.
-      let x = v3.cross(v3.sub(b, a), v3.sub(d, a));
-      if (v3.len(x) < 1e-9) x = v3.cross(v3.sub(d, c), v3.sub(b, c));
-      if (v3.len(x) < 1e-9) return;
-      n = v3.norm(x);
+      // (v3.cross of the edges, written out so that nothing is allocated for the many quads of a city.)
+      let [ux, uy, uz, wx, wy, wz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2], d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+      let [x0, x1, x2] = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx];
+      if (Math.hypot(x0, x1, x2) < 1e-9) {
+        [ux, uy, uz, wx, wy, wz] = [d[0] - c[0], d[1] - c[1], d[2] - c[2], b[0] - c[0], b[1] - c[1], b[2] - c[2]];
+        [x0, x1, x2] = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx];
+      }
+      const l = Math.hypot(x0, x1, x2);
+      if (l < 1e-9) return;
+      n = [x0 / l, x1 / l, x2 / l];
     }
     const p = this.part(material, layer);
     const base = p.positions.length / 3;
-    const pts = [a, b, c, d];
-    let uvs = uv;
-    if (!uvs) {
+    const many = Array.isArray(n[0]);
+    const [P, N, T] = [p.positions, p.normals, p.uvs];
+    if (uv) {
+      for (let i = 0; i < 4; i++) {
+        const q = i === 0 ? a : i === 1 ? b : i === 2 ? c : d;
+        P.push(q[0], q[1], q[2]);
+        const ni = many ? (n as V3[])[i] : (n as V3);
+        N.push(ni[0], ni[1], ni[2]);
+        T.push(uv[i][0] / p.mw, uv[i][1] / p.mh);
+      }
+    } else {
       const e1 = v3.norm(v3.sub(b, a));
-      const fn = Array.isArray(n[0]) ? (n as V3[])[0] : (n as V3);
+      const fn = many ? (n as V3[])[0] : (n as V3);
       const e2 = v3.cross(fn, e1);
-      uvs = pts.map((q) => [v3.dot(v3.sub(q, a), e1), v3.dot(v3.sub(q, a), e2)] as [number, number]);
-    }
-    for (let i = 0; i < 4; i++) {
-      p.positions.push(pts[i][0], pts[i][1], pts[i][2]);
-      const ni = Array.isArray(n[0]) ? (n as V3[])[i] : (n as V3);
-      p.normals.push(ni[0], ni[1], ni[2]);
-      p.uvs.push(uvs[i][0] / p.mw, uvs[i][1] / p.mh);
+      for (let i = 0; i < 4; i++) {
+        const q = i === 0 ? a : i === 1 ? b : i === 2 ? c : d;
+        P.push(q[0], q[1], q[2]);
+        const ni = many ? (n as V3[])[i] : (n as V3);
+        N.push(ni[0], ni[1], ni[2]);
+        const [qx, qy, qz] = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+        T.push((qx * e1[0] + qy * e1[1] + qz * e1[2]) / p.mw, (qx * e2[0] + qy * e2[1] + qz * e2[2]) / p.mh);
+      }
     }
     p.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
