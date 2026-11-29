@@ -139,6 +139,55 @@ export class CityView {
     const tint = new THREE.Color();
     const m = new THREE.Matrix4();
     const size = new THREE.Vector3();
+    const place = (it: Instance): THREE.Matrix4 => {
+      m.makeRotationY(-it.yaw);
+      if (it.scale || it.stretch) m.scale(size.set((it.scale ?? 1) * (it.stretch ?? 1), it.scale ?? 1, it.scale ?? 1));
+      // Things that follow a grade are sheared, so that posts stay upright.
+      m.elements[1] = (it.slopeX ?? 0) * (it.stretch ?? 1);
+      m.elements[9] = it.slopeZ ?? 0;
+      m.setPosition(it.x, it.h, it.y);
+      return m;
+    };
+    if (!slot && geos !== this.nearGeos) {
+      // Everything of one texture in a tile is drawn at once, whatever its model: the same meshes where they were, in far fewer draws.
+      const batches = new Map<string, { p: Parts; it: Instance; id: string }[]>();
+      for (const [k, list] of groups) {
+        const id = k.slice(0, k.indexOf('|'));
+        const tile = k.slice(k.indexOf('|'));
+        for (const p of this.partsOf(id, geos)) {
+          const key = `${p.mat.uuid}|${p.layer}${tile}`;
+          let b = batches.get(key);
+          if (!b) batches.set(key, (b = []));
+          for (const it of list) b.push({ p, it, id });
+        }
+      }
+      for (const list of batches.values()) {
+        const shapes = new Map<THREE.BufferGeometry, number>();
+        let [verts, index] = [0, 0];
+        for (const { p } of list) {
+          if (shapes.has(p.geo)) continue;
+          shapes.set(p.geo, -1);
+          verts += p.geo.getAttribute('position').count;
+          index += p.geo.index!.count;
+        }
+        const { p: first } = list[0];
+        const mesh = new THREE.BatchedMesh(list.length, verts, index, first.mat);
+        mesh.perObjectFrustumCulled = false;
+        mesh.sortObjects = false;
+        for (const { p, it } of list) {
+          let g = shapes.get(p.geo)!;
+          if (g < 0) shapes.set(p.geo, (g = mesh.addGeometry(p.geo)));
+          const i = mesh.addInstance(g);
+          mesh.setMatrixAt(i, place(it));
+          if (p.tinted && it.tint !== undefined) mesh.setColorAt(i, tint.setHex(it.tint, THREE.SRGBColorSpace));
+        }
+        mesh.computeBoundingSphere();
+        mesh.renderOrder = first.layer;
+        mesh.name = list[0].id;
+        out.add(mesh);
+      }
+      return out;
+    }
     for (const [k, list] of groups) {
       const id = k.slice(0, k.indexOf('|'));
       const parts = this.partsOf(id, geos);
@@ -147,13 +196,7 @@ export class CityView {
         mesh.name = id;
         list.forEach((it, i) => {
           slot?.(it, mesh, i);
-          m.makeRotationY(-it.yaw);
-          if (it.scale || it.stretch) m.scale(size.set((it.scale ?? 1) * (it.stretch ?? 1), it.scale ?? 1, it.scale ?? 1));
-          // Things that follow a grade are sheared, so that posts stay upright.
-          m.elements[1] = (it.slopeX ?? 0) * (it.stretch ?? 1);
-          m.elements[9] = it.slopeZ ?? 0;
-          m.setPosition(it.x, it.h, it.y);
-          mesh.setMatrixAt(i, m);
+          mesh.setMatrixAt(i, place(it));
           if (p.tinted && it.tint !== undefined) mesh.setColorAt(i, tint.setHex(it.tint, THREE.SRGBColorSpace));
         });
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -288,7 +331,7 @@ export class CityView {
     this.content.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         if (!o.userData.sharedGeometry) o.geometry.dispose();
-        if (o instanceof THREE.InstancedMesh) o.dispose();
+        if (o instanceof THREE.InstancedMesh || o instanceof THREE.BatchedMesh) o.dispose();
         // Road materials are shared and cached; only the terrain and water own theirs.
         if (o.userData.ownMaterial) (o.material as THREE.Material).dispose();
         for (const tex of (o.userData.ownTextures as THREE.Texture[] | undefined) ?? []) tex.dispose();
