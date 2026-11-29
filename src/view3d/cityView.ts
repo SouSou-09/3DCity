@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { clamp, mix, smoothstep } from '../core/vec2';
 import { City } from '../gen/city';
 import { MODELS } from '../assets/mesh/registry';
+import { ModelData } from '../assets/mesh/builder';
 import { RoadModel, buildRoadModel } from '../place/roadModel';
 import { RailModel, buildRailModel } from '../place/railModel';
 import { landCover } from '../place/landCover';
@@ -56,6 +57,11 @@ export class CityView {
   vehicles: Vehicles | null = null;
   private farCar: { geo: THREE.BufferGeometry; mat: THREE.Material } | null = null;
   /** Geometry of the small things by model: kept from one city to the next, as the models do not change. */
+  /** Models made while working out which textures a city needs, kept until their meshes are made. */
+  private built = new Map<string, ModelData>();
+  /** The textures of each model. */
+  private modelTextures = new Map<string, string[]>();
+  private cityToken = 0;
   private nearGeos = new Map<string, { geo: THREE.BufferGeometry; mat: THREE.Material; layer: number; tinted: boolean }[]>();
   /** Tracks, level crossings and stations along the railway. */
   rail: RailModel | null = null;
@@ -105,7 +111,9 @@ export class CityView {
     if (!parts) {
       const spec = MODELS.find((s) => s.id === id);
       if (!spec) throw new Error(`no model ${id}`);
-      parts = spec.build().parts.map((p) => {
+      const data = this.built.get(id) ?? spec.build();
+      this.built.delete(id);
+      parts = data.parts.map((p) => {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(p.positions, 3));
         geo.setAttribute('normal', new THREE.Float32BufferAttribute(p.normals, 3));
@@ -136,6 +144,7 @@ export class CityView {
       const parts = this.partsOf(id, geos);
       for (const p of parts) {
         const mesh = new THREE.InstancedMesh(p.geo, p.mat, list.length);
+        mesh.name = id;
         list.forEach((it, i) => {
           slot?.(it, mesh, i);
           m.makeRotationY(-it.yaw);
@@ -255,7 +264,27 @@ export class CityView {
     return out;
   }
 
-  setCity(city: City): void {
+  /** Starts making the textures of these models and tiles on other threads. */
+  private prefetch(models: Iterable<string>, tiles: ModelData[] = []): Promise<void> {
+    const ids = new Set<string>();
+    for (const id of new Set(models)) {
+      let list = this.modelTextures.get(id);
+      if (!list) {
+        const spec = MODELS.find((s) => s.id === id);
+        if (!spec) continue;
+        const data = spec.build();
+        this.built.set(id, data);
+        this.modelTextures.set(id, (list = data.parts.map((p) => p.material)));
+      }
+      for (const t of list) ids.add(t);
+    }
+    for (const tile of tiles) for (const p of tile.parts) ids.add(p.material);
+    return this.materials.prefetch(ids);
+  }
+
+  /** Builds the city; the textures are made on other threads meanwhile, and the meshes once they are all there. */
+  async setCity(city: City): Promise<void> {
+    const token = ++this.cityToken;
     this.content.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         if (!o.userData.sharedGeometry) o.geometry.dispose();
@@ -266,8 +295,25 @@ export class CityView {
       }
     });
     this.content.clear();
+    this.lifeView?.dispose();
+    this.life = this.lifeView = null;
+    this.follow = -1;
+    this.carSlots.clear();
+    this.built.clear();
+    const ready = [this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked'])];
     const roads = (this.roads = buildRoadModel(city));
+    ready.push(this.prefetch([], roads.tiles));
     const open = (this.open = placeOpenSpace(city, roads));
+    ready.push(this.prefetch(open.items.map((it) => it.model), open.tiles));
+    const furniture = (this.furniture = placeStreetFurniture(city, roads));
+    ready.push(this.prefetch(furniture.items.map((it) => it.model), furniture.tiles));
+    const rail = (this.rail = buildRailModel(city, roads));
+    ready.push(this.prefetch(rail.items.map((it) => it.model), rail.tiles));
+    const vehicles = (this.vehicles = placeVehicles(city, open.buildings, furniture));
+    ready.push(this.prefetch(vehicles.items.map((it) => it.model)));
+    const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
+    await Promise.all(ready);
+    if (token !== this.cityToken) return;
     this.content.add(this.buildTerrain(city, open), this.buildWater(city, open));
     for (const tile of roads.tiles) {
       const g = this.materials.group(tile);
@@ -277,24 +323,18 @@ export class CityView {
       });
       this.content.add(g);
     }
-    this.furniture = placeStreetFurniture(city, roads);
-    this.content.add(this.buildFurniture(this.furniture.items));
-    for (const tile of this.furniture.tiles) this.content.add(this.materials.group(tile));
-    const rail = (this.rail = buildRailModel(city, roads));
+    this.content.add(this.buildFurniture(furniture.items));
+    for (const tile of furniture.tiles) this.content.add(this.materials.group(tile));
     for (const tile of rail.tiles) this.content.add(this.materials.group(tile));
     this.content.add(this.buildFurniture(rail.items));
     for (const tile of open.tiles) this.content.add(this.materials.group(tile));
     this.content.add(this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
     this.content.add(this.buildNear(open.items.filter((it) => it.kind === 'prop')));
-    this.vehicles = placeVehicles(city, open.buildings, this.furniture);
-    this.carSlots.clear();
-    this.carIndex = new Map(this.vehicles.items.map((v, i) => [v, i]));
-    this.content.add(this.buildVehicles(this.vehicles.items));
-    this.lifeView?.dispose();
-    this.life = this.lifeView = null;
-    this.follow = -1;
-    if (this.withLife) {
-      const life = (this.life = new Life({ city, roads, open, furniture: this.furniture, vehicles: this.vehicles, rail }, undefined, this.startHour));
+    this.carIndex = new Map(vehicles.items.map((v, i) => [v, i]));
+    this.content.add(this.buildVehicles(vehicles.items));
+    this.built.clear();
+    if (life) {
+      this.life = life;
       life.onCar = (veh, shown) => this.showCar(veh, shown);
       // Cars already out when the city starts are not at home.
       for (const car of life.traffic.cars.values()) this.showCar(car.veh, false);

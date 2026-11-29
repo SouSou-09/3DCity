@@ -25,11 +25,12 @@ function setMode(mode: '2d' | '3d'): void {
       if (params.has('speed')) view3d.speed = Number(params.get('speed'));
       lifePanel(view3d, document.getElementById('life')!);
     }
-    if (view3dSeed !== city.config.seed) view3d.setCity(city);
+    const v = view3d;
+    const ready = view3dSeed !== city.config.seed ? v.setCity(city) : Promise.resolve();
     view3dSeed = city.config.seed;
     // ?cam=x,y,height,targetX,targetY,targetHeight
     const cam = (params.get('cam') ?? '').split(',').map(Number);
-    if (cam.length === 6 && cam.every(Number.isFinite)) view3d.look([cam[0], cam[1], cam[2]], [cam[3], cam[4], cam[5]]);
+    if (cam.length === 6 && cam.every(Number.isFinite)) void ready.then(() => v.look([cam[0], cam[1], cam[2]], [cam[3], cam[4], cam[5]]));
     view3d.start();
     // For moving the camera from the browser console while developing, or with ?debug.
     if (import.meta.env.DEV || params.has('debug')) (window as unknown as { view3d: CityView }).view3d = view3d;
