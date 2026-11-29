@@ -154,10 +154,10 @@ function bus(b: MeshBuilder, o: BusOpts): TransitPlace[] {
       seat(x, sd * (hw - 0.55), 0.45, true);
       for (const zz of [hw - 0.33, hw - 0.77]) places.push({ x: x + 0.05, y: fl, z: sd * zz, fx: 1, fz: 0 });
     }
-  for (let x = -L + 1.2; x < L - 1.8; x += 1.6) {
-    block(b, 'chrome', [x, (fl + H) / 2, 0.35], [0.02, (H - fl) / 2 - 0.1, 0.02], 'ud');
-    places.push({ x: x + 0.25, y: fl, z: 0.05, fx: 0, fz: 1, stand: true });
-  }
+  for (let x = -L + 1.2; x < L - 1.8; x += 1.6) block(b, 'chrome', [x, (fl + H) / 2, 0.35], [0.02, (H - fl) / 2 - 0.1, 0.02], 'ud');
+  // Standing in the aisle, and in the space by the doors.
+  for (let x = -L + 1.0, k = 0; x < L - 1.8; x += 0.55, k++) places.push({ x, y: fl, z: k % 2 ? 0.22 : -0.18, fx: k % 3 ? 1 : 0, fz: k % 3 ? 0 : 1, stand: true });
+  for (const [d0, d1] of o.doors) for (const x of [d0 + 0.3, d1 - 0.3]) places.push({ x, y: fl, z: hw - 0.75, fx: 0, fz: -1, stand: true });
   block(b, 'chrome', [0, H - 0.3, 0.35], [L - 1.2, 0.015, 0.015], '');
   return places;
 }
@@ -264,13 +264,14 @@ function railcar(b: MeshBuilder, o: CarOpts): TransitPlace[] {
       const n = Math.floor((c - a) / 0.48);
       for (let k = 0; k < n; k++) places.push({ x: a + (k + 0.5) * ((c - a) / n), y: fl, z: sd * (hw - 0.6), fx: 0, fz: -sd });
     }
-    for (let x = a + 0.4; x < c; x += 0.9) places.push({ x, y: fl, z: (Math.round(x * 3) % 2 ? 0.3 : -0.3), fx: 0, fz: Math.round(x * 3) % 2 ? -1 : 1, stand: true });
+    for (let x = a + 0.3, k = 0; x < c; x += 0.5, k++) places.push({ x, y: fl, z: k % 2 ? 0.35 : -0.35, fx: 0, fz: k % 2 ? -1 : 1, stand: true });
   }
   for (const sd of [1, -1]) {
     block(b, 'chrome', [(-L + xi) / 2, H - 0.42, sd * 0.68], [(xi + L) / 2 - 0.3, 0.015, 0.015], '');
     for (let x = -L + 0.6; x < xi - 0.3; x += 0.5) block(b, 'black', [x, H - 0.6, sd * 0.68], [0.05, 0.08, 0.012], 'ud');
   }
   for (const [d0, d1] of doors) for (const x of [d0 - 0.08, d1 + 0.08]) for (const sd of [1, -1]) block(b, 'chrome', [x, (fl + H) / 2, sd * (hw - 0.6)], [0.018, (H - fl) / 2 - 0.1, 0.018], 'ud');
+  for (const [d0, d1] of doors) for (const x of [d0 + 0.35, d1 - 0.35]) for (const sd of [1, -1]) places.push({ x, y: fl, z: sd * 0.9, fx: 0, fz: -sd, stand: true });
   return places;
 }
 
