@@ -1,6 +1,6 @@
 import { Noise2D } from '../core/noise';
 import { Rng } from '../core/rng';
-import { pointSeg, resample } from '../core/geom';
+import { resample } from '../core/geom';
 import { Vec2, clamp, fromAngle, mix, perp, smoothstep } from '../core/vec2';
 
 export interface Terrain {
@@ -234,6 +234,17 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
   const hill = new Float32Array(n * n);
   const height = new Float32Array(n * n);
   const lastSeg = river.length - 1;
+  // pointSeg for the many cells, without making an object for each: the distance, with how far along in segT.
+  let segT = 0;
+  const segDist = (px: number, py: number, a: Vec2, b: Vec2): number => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    let t = l2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    segT = t;
+    return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
+  };
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = i * cell;
@@ -245,10 +256,10 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
         const a = river[s];
         // cheap reject
         if (Math.abs(a.x - x) - 16 > best || Math.abs(a.y - y) - 16 > best) continue;
-        const r = pointSeg(x, y, a, river[s + 1]);
-        if (r.d < best) {
-          best = r.d;
-          bestS = s + r.t;
+        const d = segDist(x, y, a, river[s + 1]);
+        if (d < best) {
+          best = d;
+          bestS = s + segT;
         }
       }
       let bank = best - halfWidth(bestS / lastSeg);
@@ -258,10 +269,10 @@ export function generateTerrain(size: number, rng: Rng): Terrain {
         for (let q = 0; q + 1 < st.length; q++) {
           const a = st[q];
           if (Math.abs(a.x - x) - 16 > bs || Math.abs(a.y - y) - 16 > bs) continue;
-          const r = pointSeg(x, y, a, st[q + 1]);
-          if (r.d < bs) {
-            bs = r.d;
-            bt = q + r.t;
+          const d = segDist(x, y, a, st[q + 1]);
+          if (d < bs) {
+            bs = d;
+            bt = q + segT;
           }
         }
         // Widest at the confluence, a brook at the source.

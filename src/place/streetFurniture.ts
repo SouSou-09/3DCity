@@ -254,20 +254,35 @@ export function placeStreetFurniture(city: City, roads: RoadModel): StreetFurnit
   };
 
   /** Whether a point lies in a bus bay: between the edge of the lanes and the kerb where it steps back. */
+  // The pieces of street along each bay, and a box around them, worked out once for all the points asked about.
+  const bayParts = roads.bays.map((bay) => {
+    const line = roads.lines[bay.edge]!;
+    const edge = bay.side > 0 ? layout(roads.sections[bay.edge]).road[1] : -layout(roads.sections[bay.edge]).road[0];
+    const segs: { ax: number; ay: number; vx: number; vy: number; l: number; d: number }[] = [];
+    const reach = Math.abs(edge) + bay.depth + 1;
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    let d = 0;
+    for (let i = 1; i < line.length && d < bay.to; i++) {
+      const [a, b] = [line[i - 1], line[i]];
+      const [vx, vy] = [b[0] - a[0], b[2] - a[2]];
+      const l = Math.hypot(vx, vy) || 1;
+      d += l;
+      if (d < bay.from) continue;
+      segs.push({ ax: a[0], ay: a[2], vx, vy, l, d });
+      box[0] = Math.min(box[0], a[0] - reach, b[0] - reach);
+      box[1] = Math.min(box[1], a[2] - reach, b[2] - reach);
+      box[2] = Math.max(box[2], a[0] + reach, b[0] + reach);
+      box[3] = Math.max(box[3], a[2] + reach, b[2] + reach);
+    }
+    return { bay, edge, segs, box };
+  });
   const inBay = (x: number, y: number): boolean => {
-    for (const bay of roads.bays) {
-      const line = roads.lines[bay.edge]!;
-      const edge = bay.side > 0 ? layout(roads.sections[bay.edge]).road[1] : -layout(roads.sections[bay.edge]).road[0];
-      let d = 0;
-      for (let i = 1; i < line.length && d < bay.to; i++) {
-        const [a, b] = [line[i - 1], line[i]];
-        const [vx, vy] = [b[0] - a[0], b[2] - a[2]];
-        const l = Math.hypot(vx, vy) || 1;
-        d += l;
-        if (d < bay.from) continue;
-        const u = ((x - a[0]) * vx + (y - a[2]) * vy) / (l * l);
+    for (const { bay, edge, segs, box } of bayParts) {
+      if (x < box[0] || y < box[1] || x > box[2] || y > box[3]) continue;
+      for (const { ax, ay, vx, vy, l, d } of segs) {
+        const u = ((x - ax) * vx + (y - ay) * vy) / (l * l);
         if (u < 0 || u > 1) continue;
-        const out = (((x - a[0]) * -vy + (y - a[2]) * vx) / l) * bay.side - edge;
+        const out = (((x - ax) * -vy + (y - ay) * vx) / l) * bay.side - edge;
         const deep = bay.depth * bayReach(bay, d - l + u * l);
         if (deep > 0.05 && out > -0.3 && out < deep + 0.3) return true;
       }
