@@ -20,6 +20,8 @@ interface Body {
   morph: boolean;
   /** How far the back reaches behind the feet, for sitting someone in a seat. */
   back: number;
+  /** Height of the top of the head. */
+  top: number;
   used: number;
 }
 /** How near people are drawn as themselves, and how far as a small figure. */
@@ -151,7 +153,7 @@ export class LifeView {
     }
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
-    b = { geo, mats, morph, back: -geo.boundingBox!.min.z, used: performance.now() };
+    b = { geo, mats, morph, back: -geo.boundingBox!.min.z, top: geo.boundingBox!.max.y, used: performance.now() };
     this.bodies.set(key, b);
     if (this.bodies.size > 420) {
       // The longest unused go.
@@ -313,7 +315,9 @@ export class LifeView {
           mesh.geometry = b.geo;
           mesh.material = b.mats;
           mesh.morphTargetInfluences = undefined;
-          this.m2.makeRotationY(Math.PI / 2).setPosition(seat[0] - b.back + 0.04, seat[1], k ? -seat[2] : seat[2]);
+          // Sat down into the seat: the feet go under the dashboard, the head stays under the roof.
+          const roof = CAR_SIZE.get(car.model)!.hgt;
+          this.m2.makeRotationY(Math.PI / 2).setPosition(seat[0] - b.back + 0.04, Math.min(seat[1], roof - 0.12 - b.top), k ? -seat[2] : seat[2]);
           mesh.matrix.multiplyMatrices(this.m, this.m2);
           mesh.matrixWorldNeedsUpdate = true;
           this.shown.set(mesh, pid);

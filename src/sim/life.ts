@@ -228,6 +228,20 @@ export class Life {
   private warming = false;
   /** Puts someone at the end of a trip without making it. */
   private arriveAt(a: Agent, st: Step & { k: 'go' }): void {
+    const P = this.pop.people[a.id];
+    const H = this.pop.homes[P.home];
+    // Whoever would have driven there has the household's car standing there too, to drive home in.
+    if (st.to.t === 'place' && st.by !== 'walk' && a.mode === INSIDE && a.at === -1 && P.drives && this.homeCar[H.id] >= 0 && !this.carOut[H.id]) {
+      const pl = this.pop.places[st.to.id];
+      const found = Math.hypot(pl.x - H.x, pl.y - H.y) > 650 ? this.findSpace(pl.x, pl.y, pl.lot) : null;
+      if (found) {
+        const veh = this.homeCar[H.id];
+        const v = this.world.vehicles.items[veh];
+        a.car = this.carOut[H.id] = this.traffic.add(veh, v.model, v.tint, found.space, 0.85 + 0.3 * (1 - P.traits[4]));
+        this.held.set(a.car.id, found.index);
+      }
+    }
+    if (st.to.t === 'home' && a.car) this.park(a, true);
     if (st.to.t === 'spot') {
       a.at = -2;
       a.spot = st.to.spot;

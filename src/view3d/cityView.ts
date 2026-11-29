@@ -296,6 +296,8 @@ export class CityView {
     if (this.withLife) {
       const life = (this.life = new Life({ city, roads, open, furniture: this.furniture, vehicles: this.vehicles }, undefined, this.startHour));
       life.onCar = (veh, shown) => this.showCar(veh, shown);
+      // Cars already out when the city starts are not at home.
+      for (const car of life.traffic.cars.values()) this.showCar(car.veh, false);
       this.lifeView = new LifeView(this.materials, life, (id) => this.partsOf(id), this.farCar!);
       this.content.add(this.lifeView.group);
     }
