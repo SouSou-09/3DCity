@@ -322,7 +322,7 @@ export class Transit {
     const target = line.at[v.stop];
     const rem = (target - v.s) * v.dir;
     const vmax = 22;
-    if (rem <= (v.v * v.v) / (2 * 0.9) + 1) v.v = Math.max(rem > 0.5 ? 0.6 : 0, v.v - 0.9 * dt);
+    if (rem <= (v.v * v.v) / (2 * 0.9) + 1) v.v = Math.max(0.6, v.v - 0.9 * dt);
     else v.v = Math.min(vmax, v.v + 0.8 * dt);
     const move = Math.min(v.v * dt, Math.max(0, rem));
     v.s += v.dir * move;
