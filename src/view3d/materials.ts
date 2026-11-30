@@ -91,6 +91,15 @@ export class Materials {
     return Promise.all(jobs).then(() => undefined);
   }
 
+  /** Ends the texture threads, and the memory each holds; the next `prefetch` starts new ones. */
+  release(): void {
+    for (const w of this.workers ?? []) w.terminate();
+    this.workers = null;
+    this.idle = [];
+    this.starts.clear();
+    for (const j of this.queue.splice(0)) this.waiting.delete(`${j.id}@${this.quality}`), j.done();
+  }
+
   data(id: string, scale: number): TextureData {
     const key = `${id}@${scale}`;
     let d = this.cache.get(key);

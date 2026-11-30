@@ -34,6 +34,29 @@ interface Instance {
   tint?: number;
 }
 
+type Shape = { geo: THREE.BufferGeometry; material: string; layer: number };
+
+/** A model's parts as GPU-ready buffers, without their textures: far smaller to keep than the number arrays they are built in. */
+function shapesOf(data: ModelData): Shape[] {
+  return data.parts.map((p) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(p.positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(p.normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(p.uvs, 2));
+    geo.setIndex(p.indices);
+    return { geo, material: p.material, layer: p.layer };
+  });
+}
+
+/** The tiles' shapes; the tiles are left empty. */
+function takeShapes(tiles: ModelData[]): Shape[][] {
+  return tiles.map((t) => {
+    const shapes = shapesOf(t);
+    t.parts.length = 0;
+    return shapes;
+  });
+}
+
 /**
  * 3D view of the generated city: terrain graded to the roads and tracks, water, the road models
  * (streets with their junctions, freeways on viaducts, ramps), the equipment along them and the railway.
@@ -58,7 +81,7 @@ export class CityView {
   private farCar: { geo: THREE.BufferGeometry; mat: THREE.Material } | null = null;
   /** Geometry of the small things by model: kept from one city to the next, as the models do not change. */
   /** Models made while working out which textures a city needs, kept until their meshes are made. */
-  private built = new Map<string, ModelData>();
+  private built = new Map<string, Shape[]>();
   /** The textures of each model. */
   private modelTextures = new Map<string, string[]>();
   private cityToken = 0;
@@ -105,22 +128,29 @@ export class CityView {
     });
   }
 
+  /** One mesh per material of a tile; roads neither cast nor take shadows. */
+  private meshesOf(shapes: Shape[], shadows = true): THREE.Group {
+    const g = new THREE.Group();
+    for (const { geo, material, layer } of shapes) {
+      const mesh = new THREE.Mesh(geo, this.materials.material(material, layer));
+      mesh.name = material;
+      mesh.renderOrder = layer;
+      mesh.castShadow = shadows && layer === 0;
+      mesh.receiveShadow = shadows;
+      g.add(mesh);
+    }
+    return g;
+  }
+
   /** Geometry of a catalogue model, one per material, made once into `geos`. */
   private partsOf(id: string, geos: Map<string, Parts[]> = this.nearGeos): Parts[] {
     let parts = geos.get(id);
     if (!parts) {
       const spec = MODELS.find((s) => s.id === id);
       if (!spec) throw new Error(`no model ${id}`);
-      const data = this.built.get(id) ?? spec.build();
+      const shapes = this.built.get(id) ?? shapesOf(spec.build());
       this.built.delete(id);
-      parts = data.parts.map((p) => {
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(p.positions, 3));
-        geo.setAttribute('normal', new THREE.Float32BufferAttribute(p.normals, 3));
-        geo.setAttribute('uv', new THREE.Float32BufferAttribute(p.uvs, 2));
-        geo.setIndex(p.indices);
-        return { geo, mat: this.materials.material(p.material, p.layer), layer: p.layer, tinted: p.material.startsWith('vehicle/paint') };
-      });
+      parts = shapes.map(({ geo, material, layer }) => ({ geo, mat: this.materials.material(material, layer), layer, tinted: material.startsWith('vehicle/paint') }));
       geos.set(id, parts);
     }
     return parts;
@@ -315,9 +345,9 @@ export class CityView {
       if (!list) {
         const spec = MODELS.find((s) => s.id === id);
         if (!spec) continue;
-        const data = spec.build();
-        this.built.set(id, data);
-        this.modelTextures.set(id, (list = data.parts.map((p) => p.material)));
+        const shapes = shapesOf(spec.build());
+        this.built.set(id, shapes);
+        this.modelTextures.set(id, (list = shapes.map((p) => p.material)));
       }
       for (const t of list) ids.add(t);
     }
@@ -344,33 +374,32 @@ export class CityView {
     this.carSlots.clear();
     this.built.clear();
     const ready = [this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked'])];
+    // Each kind of tile is made into GPU-ready buffers as soon as it is placed, and its number arrays let go: all of them at once outgrow the memory a tab is allowed.
     const roads = (this.roads = buildRoadModel(city));
     ready.push(this.prefetch([], roads.tiles));
+    const roadTiles = takeShapes(roads.tiles);
     const open = (this.open = placeOpenSpace(city, roads));
     ready.push(this.prefetch(open.items.map((it) => it.model), open.tiles));
+    const openTiles = takeShapes(open.tiles);
     const furniture = (this.furniture = placeStreetFurniture(city, roads));
     ready.push(this.prefetch(furniture.items.map((it) => it.model), furniture.tiles));
+    const furnitureTiles = takeShapes(furniture.tiles);
     const rail = (this.rail = buildRailModel(city, roads));
     ready.push(this.prefetch(rail.items.map((it) => it.model), rail.tiles));
+    const railTiles = takeShapes(rail.tiles);
     const vehicles = (this.vehicles = placeVehicles(city, open.buildings, furniture));
     ready.push(this.prefetch(vehicles.items.map((it) => it.model)));
     const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
     await Promise.all(ready);
     if (token !== this.cityToken) return;
+    this.materials.release();
     this.content.add(this.buildTerrain(city, open), this.buildWater(city, open));
-    for (const tile of roads.tiles) {
-      const g = this.materials.group(tile);
-      g.traverse((o) => {
-        o.castShadow = false;
-        o.receiveShadow = false;
-      });
-      this.content.add(g);
-    }
+    for (const tile of roadTiles) this.content.add(this.meshesOf(tile, false));
     this.content.add(this.buildFurniture(furniture.items));
-    for (const tile of furniture.tiles) this.content.add(this.materials.group(tile));
-    for (const tile of rail.tiles) this.content.add(this.materials.group(tile));
+    for (const tile of furnitureTiles) this.content.add(this.meshesOf(tile));
+    for (const tile of railTiles) this.content.add(this.meshesOf(tile));
     this.content.add(this.buildFurniture(rail.items));
-    for (const tile of open.tiles) this.content.add(this.materials.group(tile));
+    for (const tile of openTiles) this.content.add(this.meshesOf(tile));
     this.content.add(this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
     this.content.add(this.buildNear(open.items.filter((it) => it.kind === 'prop')));
     this.carIndex = new Map(vehicles.items.map((v, i) => [v, i]));
