@@ -34,6 +34,8 @@ export class Materials {
   private workers: Worker[] | null = null;
   private idle: Worker[] = [];
   private starts = new Map<Worker, () => void>();
+  /** The texture each thread is making. */
+  private busy = new Map<Worker, { id: string; done: () => void }>();
   private queue: { id: string; done: () => void }[] = [];
   private waiting = new Map<string, Promise<void>>();
 
@@ -47,8 +49,8 @@ export class Materials {
         let job: { id: string; done: () => void } | undefined;
         const next = (): void => {
           job = this.queue.shift();
-          if (job) w.postMessage({ id: job.id, scale: this.quality });
-          else this.idle.push(w);
+          if (job) this.busy.set(w, job), w.postMessage({ id: job.id, scale: this.quality });
+          else this.busy.delete(w), this.idle.push(w);
         };
         w.onmessage = (e: MessageEvent<{ id: string; scale: number; d: TextureData }>) => {
           const key = `${e.data.id}@${e.data.scale}`;
@@ -61,6 +63,7 @@ export class Materials {
         w.onerror = () => {
           const left = job ? [job] : [];
           job = undefined;
+          this.busy.delete(w);
           this.idle = this.idle.filter((o) => o !== w);
           this.starts.delete(w);
           w.terminate();
@@ -91,13 +94,15 @@ export class Materials {
     return Promise.all(jobs).then(() => undefined);
   }
 
-  /** Ends the texture threads, and the memory each holds; the next `prefetch` starts new ones. */
+  /** Ends the texture threads, and the memory each holds; the next `prefetch` starts new ones. What they were still making is made here when asked for. */
   release(): void {
     for (const w of this.workers ?? []) w.terminate();
     this.workers = null;
     this.idle = [];
     this.starts.clear();
-    for (const j of this.queue.splice(0)) this.waiting.delete(`${j.id}@${this.quality}`), j.done();
+    const left = [...this.busy.values(), ...this.queue.splice(0)];
+    this.busy.clear();
+    for (const j of left) this.waiting.delete(`${j.id}@${this.quality}`), j.done();
   }
 
   data(id: string, scale: number): TextureData {
