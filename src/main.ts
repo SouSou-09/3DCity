@@ -84,9 +84,19 @@ function setFold(on: boolean): void {
   fold.textContent = on ? '▶' : '◀';
   fold.title = on ? 'パネルを広げる' : 'パネルを縮める';
   fold.setAttribute('aria-expanded', String(!on));
-  localStorage.setItem('panelFold', on ? '1' : '0');
+  try {
+    localStorage.setItem('panelFold', on ? '1' : '0');
+  } catch {
+    // Without site data the panel just starts open next time.
+  }
 }
-setFold(localStorage.getItem('panelFold') === '1');
+let folded = false;
+try {
+  folded = localStorage.getItem('panelFold') === '1';
+} catch {
+  // As above.
+}
+setFold(folded);
 fold.addEventListener('click', () => setFold(!document.body.classList.contains('fold')));
 if (params.has('nopanel')) document.getElementById('panel')!.style.display = 'none';
 
