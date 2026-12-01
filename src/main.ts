@@ -19,6 +19,7 @@ function setMode(mode: '2d' | '3d'): void {
   document.getElementById('mode2d')!.classList.toggle('active', mode === '2d');
   document.getElementById('mode3d')!.classList.toggle('active', mode === '3d');
   if (mode === '3d') {
+    if (lostIn2d !== null) return gpuLost(lostIn2d);
     if (!view3d) {
       // ?life=0 leaves the city empty of people; ?hour= is the time of Monday it starts at.
       // ?safe=1 is the lighter drawing the page falls back to when the GPU gave up.
@@ -143,8 +144,15 @@ seedInput.addEventListener('keydown', (e) => {
 document.getElementById('mode2d')!.addEventListener('click', () => setMode('2d'));
 document.getElementById('mode3d')!.addEventListener('click', () => setMode('3d'));
 
+/** Whether the 3D view lost the GPU while hidden behind the 2D map, in light drawing or not. */
+let lostIn2d: boolean | null = null;
 /** The GPU stopped drawing the page (out of video memory, or its process restarted): reopen once with lighter drawing, else say so. */
 function gpuLost(safe: boolean): void {
+  // Lost while the 2D map is in use: leave the map be, and reopen when the 3D view is asked for.
+  if (!document.body.classList.contains('mode3d')) {
+    lostIn2d = safe;
+    return;
+  }
   const box = document.getElementById('lost')!;
   box.hidden = false;
   if (!safe) {
