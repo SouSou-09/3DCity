@@ -16,7 +16,7 @@ import { Vehicle, Vehicles, placeVehicles } from '../place/vehicles';
 import { WATER_Y } from '../place/waterfront';
 import { bedTexture, groundMaterial, waterMaterial } from './ground';
 import { LifeView, Parts } from './lifeView';
-import { Materials } from './materials';
+import { Materials, keepForClicks } from './materials';
 import { Life } from '../sim/life';
 
 /** A catalogue model standing somewhere in the city. */
@@ -87,6 +87,10 @@ export class CityView {
   private camera = new THREE.PerspectiveCamera(50, 1, 2, 12000);
   private controls: OrbitControls;
   private content = new THREE.Group();
+  /** Where a part of the city is put to be handed to the GPU. */
+  private staging = new THREE.Group();
+  /** While the city is being put on the GPU, frames are not drawn: each would take as long as a whole city's. */
+  private loading = false;
   private running = false;
   /** Seconds since the view started, for the waves. */
   private time = { value: 0 };
@@ -139,7 +143,7 @@ export class CityView {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f7a, 1.1));
     const sun = new THREE.DirectionalLight(0xfff2dd, 1.6);
     sun.position.set(-0.6, 1, -0.35);
-    this.scene.add(sun, this.content);
+    this.scene.add(sun, this.content, this.staging);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.enableDamping = true;
@@ -156,6 +160,7 @@ export class CityView {
     const g = new THREE.Group();
     for (const { geo, material, layer } of shapes) {
       const mesh = new THREE.Mesh(geo, this.materials.material(material, layer));
+      keepForClicks(geo);
       mesh.name = material;
       mesh.renderOrder = layer;
       mesh.castShadow = shadows && layer === 0;
@@ -264,6 +269,7 @@ export class CityView {
           if (p.tinted && it.tint !== undefined) mesh.setColorAt(i, tint.setHex(it.tint, THREE.SRGBColorSpace));
         }
         mesh.computeBoundingSphere();
+        keepForClicks(mesh.geometry);
         mesh.renderOrder = first.layer;
         mesh.name = list[0].id;
         out.add(mesh);
@@ -412,6 +418,7 @@ export class CityView {
   /** Builds the city; the textures are made on other threads meanwhile, and the meshes once they are all there. */
   async setCity(city: City): Promise<void> {
     const token = ++this.cityToken;
+    this.loading = true;
     this.content.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         if (!o.userData.sharedGeometry) o.geometry.dispose();
@@ -448,17 +455,32 @@ export class CityView {
     await Promise.all(ready);
     if (token !== this.cityToken) return;
     this.materials.release();
-    this.content.add(this.buildTerrain(city, open), this.buildWater(city, open));
-    for (const tile of roadTiles) this.content.add(this.meshesOf(tile, false));
-    this.content.add(this.buildFurniture(furniture.items));
-    for (const tile of furnitureTiles) this.content.add(this.meshesOf(tile));
-    for (const tile of railTiles) this.content.add(this.meshesOf(tile));
-    this.content.add(this.buildFurniture(rail.items));
-    for (const tile of openTiles) this.content.add(this.meshesOf(tile));
-    this.content.add(this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
-    this.content.add(this.buildNear(open.items.filter((it) => it.kind === 'prop')));
+    const s = city.config.size;
+    const dt = city.districts.downtown.center;
+    this.controls.target.set(dt.x, 0, dt.y);
+    // Look at downtown from the sea side.
+    this.camera.position.set(dt.x - city.terrain.inland.x * s * 0.5, s * 0.3, dt.y - city.terrain.inland.y * s * 0.5);
+    this.controls.update();
+    // A part at a time, each handed to the GPU before the next is made: the page's copies of what it holds go as it goes, and never all are held at once.
+    const steps: (() => THREE.Object3D)[] = [() => this.buildTerrain(city, open), () => this.buildWater(city, open)];
+    for (const tile of roadTiles) steps.push(() => this.meshesOf(tile, false));
+    steps.push(() => this.buildFurniture(furniture.items));
+    for (const tile of furnitureTiles) steps.push(() => this.meshesOf(tile));
+    for (const tile of railTiles) steps.push(() => this.meshesOf(tile));
+    steps.push(() => this.buildFurniture(rail.items));
+    for (const tile of openTiles) steps.push(() => this.meshesOf(tile));
+    steps.push(() => this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
+    steps.push(() => this.buildNear(open.items.filter((it) => it.kind === 'prop')));
+    let last = performance.now();
+    for (const step of steps) {
+      this.upload(step());
+      if (performance.now() - last < 50) continue;
+      await new Promise((r) => setTimeout(r, 0));
+      if (token !== this.cityToken) return;
+      last = performance.now();
+    }
     this.carIndex = new Map(vehicles.items.map((v, i) => [v, i]));
-    this.content.add(this.buildVehicles(vehicles.items));
+    this.upload(this.buildVehicles(vehicles.items));
     this.built.clear();
     this.culled = null;
     if (life) {
@@ -469,12 +491,24 @@ export class CityView {
       this.lifeView = new LifeView(this.materials, life, (id) => this.partsOf(id), this.farCar!);
       this.content.add(this.lifeView.group);
     }
-    const s = city.config.size;
-    const dt = city.districts.downtown.center;
-    this.controls.target.set(dt.x, 0, dt.y);
-    // Look at downtown from the sea side.
-    this.camera.position.set(dt.x - city.terrain.inland.x * s * 0.5, s * 0.3, dt.y - city.terrain.inland.y * s * 0.5);
-    this.controls.update();
+    this.loading = false;
+  }
+
+  /** Puts a part of the city in the scene, its buffers and textures on the GPU at once without drawing anything. */
+  private upload(o: THREE.Object3D): void {
+    const ranges: [THREE.BufferGeometry, number][] = [];
+    const culled: THREE.Object3D[] = [];
+    o.traverse((m) => {
+      if (m.frustumCulled) culled.push(m), (m.frustumCulled = false);
+      if (m instanceof THREE.Mesh && !(m instanceof THREE.BatchedMesh)) ranges.push([m.geometry, m.geometry.drawRange.count]), (m.geometry.drawRange.count = 0);
+    });
+    this.content.visible = false;
+    this.staging.add(o);
+    this.renderer.render(this.scene, this.camera);
+    this.content.visible = true;
+    this.content.add(o);
+    for (const m of culled) m.frustumCulled = true;
+    for (const [g, n] of ranges) g.drawRange.count = n;
   }
 
   private buildTerrain(city: City, open: OpenSpace): THREE.Mesh {
@@ -529,6 +563,7 @@ export class CityView {
     geo.setAttribute('cover', new THREE.BufferAttribute(cover, 4));
     geo.setIndex(new THREE.BufferAttribute(index, 1));
     geo.computeVertexNormals();
+    keepForClicks(geo);
     const land = new THREE.DataTexture(landCover(city, open), open.site.n, open.site.n, THREE.RGBAFormat);
     land.magFilter = THREE.LinearFilter;
     land.minFilter = THREE.LinearMipmapLinearFilter;
@@ -606,6 +641,7 @@ export class CityView {
     this.running = true;
     this.resize();
     this.renderer.setAnimationLoop(() => {
+      if (this.loading) return;
       const dt = Math.min(0.1, this.clock.getDelta());
       this.time.value += dt;
       if (this.life && this.lifeView) {
