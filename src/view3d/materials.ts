@@ -43,8 +43,11 @@ export class Materials {
   private mats = new Map<string, THREE.Material>();
   /** The textures of each id, shared by its materials on every layer. */
   private texs = new Map<string, { albedo: THREE.DataTexture; orm: THREE.DataTexture; normal: THREE.DataTexture }>();
-  /** `quality` scales the texture resolution (1 = full). */
-  constructor(private quality: number) {}
+  /** `quality` scales the texture resolution (1 = full). With `oneRenderer`, pixels are let go once uploaded: no other GPU context will need them. */
+  constructor(
+    private quality: number,
+    private oneRenderer = false,
+  ) {}
 
   private workers: Worker[] | null = null;
   private idle: Worker[] = [];
@@ -144,7 +147,7 @@ export class Materials {
         t.minFilter = THREE.LinearMipmapLinearFilter;
         t.magFilter = THREE.LinearFilter;
         t.anisotropy = 8;
-        t.onUpdate = () => dropPixels(t);
+        if (this.oneRenderer) t.onUpdate = () => dropPixels(t);
         t.needsUpdate = true;
         return t;
       };

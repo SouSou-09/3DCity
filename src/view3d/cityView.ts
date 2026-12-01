@@ -135,7 +135,7 @@ export class CityView {
 
   /** `quality` scales the road textures (1 = full resolution). */
   constructor(private canvas: HTMLCanvasElement, quality = 0.25, private withLife = true, private startHour = 8) {
-    this.materials = new Materials(quality);
+    this.materials = new Materials(quality, true);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     this.scene.background = new THREE.Color(0xbcd7ee);
