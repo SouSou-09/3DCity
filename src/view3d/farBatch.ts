@@ -23,12 +23,15 @@ export class FarBatch extends THREE.BatchedMesh {
   /** Centre, radius and draw distance (from the centre) of each instance. */
   private balls: Float32Array;
   private last = new Float64Array(32);
+  /** Whether each instance was in the last draw: only those can be clicked on. */
+  private drawn: Uint8Array;
 
   constructor(instances: number, verts: number, index: number, mat: THREE.Material) {
     super(instances, verts, index, mat);
     this.perObjectFrustumCulled = false;
     this.sortObjects = false;
     this.balls = new Float32Array(instances * 5);
+    this.drawn = new Uint8Array(instances);
   }
 
   /** Adds an instance of a shape, drawn as far off as `reach` from its edge. */
@@ -59,6 +62,7 @@ export class FarBatch extends THREE.BatchedMesh {
     const indirect = d._indirectTexture.image.data as unknown as Uint32Array;
     const b = this.balls;
     let n = 0;
+    this.drawn.fill(0);
     for (let i = 0; i < d._instanceInfo.length; i++) {
       const info = d._instanceInfo[i];
       if (!info.visible || !info.active) continue;
@@ -71,9 +75,21 @@ export class FarBatch extends THREE.BatchedMesh {
       d._multiDrawStarts[n] = g.start * bytes;
       d._multiDrawCounts[n] = g.count;
       indirect[n] = i;
+      this.drawn[i] = 1;
       n++;
     }
     d._indirectTexture.needsUpdate = true;
     d._multiDrawCount = n;
+  }
+
+  override raycast(raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
+    const info = (this as unknown as Draws)._instanceInfo;
+    const hidden: number[] = [];
+    for (let i = 0; i < info.length; i++) if (!this.drawn[i] && info[i].visible) (info[i].visible = false), hidden.push(i);
+    try {
+      super.raycast(raycaster, hits);
+    } finally {
+      for (const i of hidden) info[i].visible = true;
+    }
   }
 }

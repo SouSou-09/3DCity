@@ -29,4 +29,15 @@ describe('FarBatch', () => {
     expect(drawn(batch, [0, 0, -1600], [0, 0, -3000])).toEqual([1]);
     expect(drawn(batch, [0, 0, 300], [0, 0, 0])).toEqual([0, 2]);
   });
+  it('can be clicked on only where it is drawn', () => {
+    const hits = (): number[] => {
+      const out: THREE.Intersection[] = [];
+      batch.raycast(new THREE.Raycaster(new THREE.Vector3(0, 0, -1000), new THREE.Vector3(0, 0, -1)), out);
+      return [...new Set(out.map((h) => h.batchId!))];
+    };
+    drawn(batch, [0, 0, 0], [0, 0, -1]);
+    expect(hits()).toEqual([]);
+    drawn(batch, [0, 0, -1600], [0, 0, -3000]);
+    expect(hits()).toEqual([1]);
+  });
 });
