@@ -133,11 +133,20 @@ export class CityView {
   private ray = new THREE.Raycaster();
   private downAt: [number, number] | null = null;
 
-  /** `quality` scales the road textures (1 = full resolution). */
-  constructor(private canvas: HTMLCanvasElement, quality = 0.25, private withLife = true, private startHour = 8) {
+  /** Called when the browser takes the GPU away from the page: nothing can be drawn after it. */
+  onLost: (() => void) | null = null;
+  private lost = false;
+
+  /** `quality` scales the road textures (1 = full resolution). `light` draws without antialiasing at one pixel per CSS pixel, for GPUs that cannot hold more. */
+  constructor(private canvas: HTMLCanvasElement, quality = 0.25, private withLife = true, private startHour = 8, light = false) {
     this.materials = new Materials(quality, true);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !light, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(light ? 1 : Math.min(2, window.devicePixelRatio || 1));
+    canvas.addEventListener('webglcontextlost', () => {
+      this.lost = true;
+      this.stop();
+      this.onLost?.();
+    });
     this.scene.background = new THREE.Color(0xbcd7ee);
     this.scene.fog = new THREE.Fog(0xbcd7ee, 2500, 9000);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f7a, 1.1));
@@ -504,7 +513,7 @@ export class CityView {
     });
     this.content.visible = false;
     this.staging.add(o);
-    this.renderer.render(this.scene, this.camera);
+    if (!this.lost) this.renderer.render(this.scene, this.camera);
     this.content.visible = true;
     this.content.add(o);
     for (const m of culled) m.frustumCulled = true;
@@ -637,11 +646,11 @@ export class CityView {
   }
 
   start(): void {
-    if (this.running) return;
+    if (this.running || this.lost) return;
     this.running = true;
     this.resize();
     this.renderer.setAnimationLoop(() => {
-      if (this.loading) return;
+      if (this.loading || this.renderer.getContext().isContextLost()) return;
       const dt = Math.min(0.1, this.clock.getDelta());
       this.time.value += dt;
       if (this.life && this.lifeView) {

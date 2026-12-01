@@ -21,7 +21,10 @@ function setMode(mode: '2d' | '3d'): void {
   if (mode === '3d') {
     if (!view3d) {
       // ?life=0 leaves the city empty of people; ?hour= is the time of Monday it starts at.
-      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || undefined, params.get('life') !== '0', Number(params.get('hour') ?? 8));
+      // ?safe=1 is the lighter drawing the page falls back to when the GPU gave up.
+      const safe = params.get('safe') === '1';
+      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || (safe ? 0.125 : undefined), params.get('life') !== '0', Number(params.get('hour') ?? 8), safe);
+      view3d.onLost = () => gpuLost(safe);
       if (params.has('speed')) view3d.speed = Number(params.get('speed'));
       lifePanel(view3d, document.getElementById('life')!);
     }
@@ -138,6 +141,24 @@ seedInput.addEventListener('keydown', (e) => {
 
 document.getElementById('mode2d')!.addEventListener('click', () => setMode('2d'));
 document.getElementById('mode3d')!.addEventListener('click', () => setMode('3d'));
+
+/** The GPU stopped drawing the page (out of video memory, or its process restarted): reopen once with lighter drawing, else say so. */
+function gpuLost(safe: boolean): void {
+  const box = document.getElementById('lost')!;
+  box.hidden = false;
+  if (!safe) {
+    box.textContent = 'GPUの描画が止まりました。軽い設定(アンチエイリアスなし・等倍解像度・テクスチャ半分)で開き直します…';
+    const url = new URL(location.href);
+    url.searchParams.set('safe', '1');
+    url.searchParams.set('view', '3d');
+    setTimeout(() => location.replace(url), 1500);
+    return;
+  }
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+  const gpu = gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '不明';
+  box.textContent = `軽い設定でもGPUの描画が止まりました。GPU: ${gpu} / メモリ: ${(navigator as { deviceMemory?: number }).deviceMemory ?? '不明'} GB`;
+}
 
 const seedParam = Number(params.get('seed') || NaN);
 generate(Number.isFinite(seedParam) ? seedParam : 1);
