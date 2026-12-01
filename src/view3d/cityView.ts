@@ -496,11 +496,11 @@ export class CityView {
 
   /** Puts a part of the city in the scene, its buffers and textures on the GPU at once without drawing anything. */
   private upload(o: THREE.Object3D): void {
-    const ranges: [THREE.BufferGeometry, number][] = [];
+    const ranges = new Map<THREE.BufferGeometry, number>();
     const culled: THREE.Object3D[] = [];
     o.traverse((m) => {
       if (m.frustumCulled) culled.push(m), (m.frustumCulled = false);
-      if (m instanceof THREE.Mesh && !(m instanceof THREE.BatchedMesh)) ranges.push([m.geometry, m.geometry.drawRange.count]), (m.geometry.drawRange.count = 0);
+      if (m instanceof THREE.Mesh && !(m instanceof THREE.BatchedMesh) && !ranges.has(m.geometry)) ranges.set(m.geometry, m.geometry.drawRange.count), (m.geometry.drawRange.count = 0);
     });
     this.content.visible = false;
     this.staging.add(o);
