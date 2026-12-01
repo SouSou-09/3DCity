@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FarBatch } from './farBatch';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { clamp, mix, smoothstep } from '../core/vec2';
 import { City } from '../gen/city';
@@ -48,6 +49,24 @@ function shapesOf(data: ModelData): Shape[] {
   });
 }
 
+/** Device pixels up the screen that draw distances are worked out for: a 1080p screen at twice the density. */
+const SCREEN_PX = 2160;
+
+/** Total area of a mesh's triangles. */
+function areaOf(geo: THREE.BufferGeometry): number {
+  const pos = geo.getAttribute('position');
+  const idx = geo.index!;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  let sum = 0;
+  for (let i = 0; i < idx.count; i += 3) {
+    a.fromBufferAttribute(pos, idx.getX(i));
+    b.fromBufferAttribute(pos, idx.getX(i + 1)).sub(a);
+    c.fromBufferAttribute(pos, idx.getX(i + 2)).sub(a);
+    sum += b.cross(c).length() / 2;
+  }
+  return sum;
+}
+
 /** The tiles' shapes; the tiles are left empty. */
 function takeShapes(tiles: ModelData[]): Shape[][] {
   return tiles.map((t) => {
@@ -85,6 +104,10 @@ export class CityView {
   /** The textures of each model. */
   private modelTextures = new Map<string, string[]>();
   private cityToken = 0;
+  /** Surface area of each model. */
+  private areas = new Map<string, number>();
+  /** What is drawn only as far off as it covers a pixel: the mesh, the centre of what it holds and how far from that it is drawn. */
+  private culled: { o: THREE.Object3D; c: THREE.Vector3; r: number }[] | null = null;
   private nearGeos = new Map<string, { geo: THREE.BufferGeometry; mat: THREE.Material; layer: number; tinted: boolean }[]>();
   /** Tracks, level crossings and stations along the railway. */
   rail: RailModel | null = null;
@@ -153,7 +176,40 @@ export class CityView {
       parts = shapes.map(({ geo, material, layer }) => ({ geo, mat: this.materials.material(material, layer), layer, tinted: material.startsWith('vehicle/paint') }));
       geos.set(id, parts);
     }
+    if (!this.areas.has(id)) this.areas.set(id, parts.reduce((a, p) => a + areaOf(p.geo), 0));
     return parts;
+  }
+
+  /**
+   * How far off a model is drawn, in steps of a power of two: until a quarter of its surface (what a body shows on average) covers less than a pixel.
+   * Beyond that it is lost in the pixel anyway, and drawing it costs as much as up close.
+   */
+  private reach(id: string, scale = 1): number {
+    const px = SCREEN_PX / 2 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const d = 0.5 * Math.sqrt(this.areas.get(id)!) * scale * px;
+    const step = 250 * 2 ** Math.max(0, Math.ceil(Math.log2(d / 250)));
+    return step >= this.camera.far ? Infinity : step;
+  }
+
+  /** Hides what is too far off to cover a pixel. */
+  private cull(): void {
+    if (!this.culled) {
+      this.content.updateMatrixWorld(true);
+      const list: { o: THREE.Object3D; c: THREE.Vector3; r: number }[] = [];
+      this.content.traverse((o) => {
+        const reach = o.userData.reach as number | undefined;
+        if (reach === undefined || reach === Infinity) return;
+        const m = o as THREE.InstancedMesh | THREE.BatchedMesh;
+        if (!m.boundingSphere) m.computeBoundingSphere();
+        const ball = m.boundingSphere;
+        if (!ball) return;
+        const b = ball.clone().applyMatrix4(o.matrixWorld);
+        list.push({ o, c: b.center, r: b.radius + reach });
+      });
+      this.culled = list;
+    }
+    const cam = this.camera.position;
+    for (const { o, c, r } of this.culled) o.visible = c.distanceToSquared(cam) < r * r;
   }
 
   /** One instanced mesh per model, material and 800 m tile, so that what is out of view is skipped. `slot` hears where each item went. */
@@ -179,13 +235,12 @@ export class CityView {
       return m;
     };
     if (!slot && geos !== this.nearGeos && this.renderer.extensions.has('WEBGL_multi_draw')) {
-      // Everything of one texture in a tile is drawn at once, whatever its model: the same meshes where they were, in far fewer draws.
+      // Everything of one texture is drawn at once, whatever its model, with the shape of each model held once.
       const batches = new Map<string, { p: Parts; it: Instance; id: string }[]>();
       for (const [k, list] of groups) {
         const id = k.slice(0, k.indexOf('|'));
-        const tile = k.slice(k.indexOf('|'));
         for (const p of this.partsOf(id, geos)) {
-          const key = `${p.mat.uuid}|${p.layer}${tile}`;
+          const key = `${p.mat.uuid}|${p.layer}`;
           let b = batches.get(key);
           if (!b) batches.set(key, (b = []));
           for (const it of list) b.push({ p, it, id });
@@ -201,14 +256,11 @@ export class CityView {
           index += p.geo.index!.count;
         }
         const { p: first } = list[0];
-        const mesh = new THREE.BatchedMesh(list.length, verts, index, first.mat);
-        mesh.perObjectFrustumCulled = false;
-        mesh.sortObjects = false;
-        for (const { p, it } of list) {
+        const mesh = new FarBatch(list.length, verts, index, first.mat);
+        for (const { p, it, id } of list) {
           let g = shapes.get(p.geo)!;
           if (g < 0) shapes.set(p.geo, (g = mesh.addGeometry(p.geo)));
-          const i = mesh.addInstance(g);
-          mesh.setMatrixAt(i, place(it));
+          const i = mesh.place(g, place(it), this.reach(id, (it.scale ?? 1) * Math.sqrt(it.stretch ?? 1)));
           if (p.tinted && it.tint !== undefined) mesh.setColorAt(i, tint.setHex(it.tint, THREE.SRGBColorSpace));
         }
         mesh.computeBoundingSphere();
@@ -221,6 +273,7 @@ export class CityView {
     for (const [k, list] of groups) {
       const id = k.slice(0, k.indexOf('|'));
       const parts = this.partsOf(id, geos);
+      const reach = this.reach(id, list.reduce((a, it) => Math.max(a, (it.scale ?? 1) * Math.sqrt(it.stretch ?? 1)), 0));
       for (const p of parts) {
         const mesh = new THREE.InstancedMesh(p.geo, p.mat, list.length);
         mesh.name = id;
@@ -233,6 +286,7 @@ export class CityView {
         mesh.instanceMatrix.needsUpdate = true;
         mesh.computeBoundingSphere();
         mesh.renderOrder = p.layer;
+        mesh.userData.reach = reach;
         out.add(mesh);
       }
     }
@@ -372,6 +426,7 @@ export class CityView {
     this.life = this.lifeView = null;
     this.follow = -1;
     this.carSlots.clear();
+    this.culled = null;
     this.built.clear();
     const ready = [this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked'])];
     // Each kind of tile is made into GPU-ready buffers as soon as it is placed, and its number arrays let go: all of them at once outgrow the memory a tab is allowed.
@@ -405,6 +460,7 @@ export class CityView {
     this.carIndex = new Map(vehicles.items.map((v, i) => [v, i]));
     this.content.add(this.buildVehicles(vehicles.items));
     this.built.clear();
+    this.culled = null;
     if (life) {
       this.life = life;
       life.onCar = (veh, shown) => this.showCar(veh, shown);
@@ -566,6 +622,7 @@ export class CityView {
         this.lifeView.update(this.camera.position);
       }
       this.controls.update();
+      this.cull();
       this.renderer.render(this.scene, this.camera);
     });
   }
