@@ -462,7 +462,7 @@ export class CityView {
     ready.push(this.prefetch(vehicles.items.map((it) => it.model)));
     const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
     await Promise.all(ready);
-    if (token !== this.cityToken) return;
+    if (token !== this.cityToken || this.lost) return;
     this.materials.release();
     const s = city.config.size;
     const dt = city.districts.downtown.center;
@@ -482,6 +482,8 @@ export class CityView {
     steps.push(() => this.buildNear(open.items.filter((it) => it.kind === 'prop')));
     let last = performance.now();
     for (const step of steps) {
+      // Without a GPU, what is built would never be handed over and let go: stop, and let go of it now.
+      if (this.lost) return void this.content.clear();
       this.upload(step());
       if (performance.now() - last < 50) continue;
       await new Promise((r) => setTimeout(r, 0));
