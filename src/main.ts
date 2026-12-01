@@ -23,7 +23,8 @@ function setMode(mode: '2d' | '3d'): void {
       // ?life=0 leaves the city empty of people; ?hour= is the time of Monday it starts at.
       // ?safe=1 is the lighter drawing the page falls back to when the GPU gave up.
       const safe = params.get('safe') === '1';
-      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || (safe ? 0.125 : undefined), params.get('life') !== '0', Number(params.get('hour') ?? 8), safe);
+      const q = Number(params.get('q')) || 0.25;
+      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, safe ? q / 2 : q, params.get('life') !== '0', Number(params.get('hour') ?? 8), safe);
       view3d.onLost = () => gpuLost(safe);
       if (params.has('speed')) view3d.speed = Number(params.get('speed'));
       lifePanel(view3d, document.getElementById('life')!);
