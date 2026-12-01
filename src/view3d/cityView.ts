@@ -462,8 +462,9 @@ export class CityView {
     ready.push(this.prefetch(vehicles.items.map((it) => it.model)));
     const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
     await Promise.all(ready);
-    if (token !== this.cityToken || this.lost) return;
+    if (token !== this.cityToken) return;
     this.materials.release();
+    if (this.lost) return;
     const s = city.config.size;
     const dt = city.districts.downtown.center;
     this.controls.target.set(dt.x, 0, dt.y);
