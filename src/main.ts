@@ -78,6 +78,16 @@ for (const use of Object.keys(USE_COLOR) as (keyof typeof USE_COLOR)[]) {
   item.append(chip, USE_NAME[use]);
   legend.append(item);
 }
+const fold = document.getElementById('fold')!;
+function setFold(on: boolean): void {
+  document.body.classList.toggle('fold', on);
+  fold.textContent = on ? '▶' : '◀';
+  fold.title = on ? 'パネルを広げる' : 'パネルを縮める';
+  fold.setAttribute('aria-expanded', String(!on));
+  localStorage.setItem('panelFold', on ? '1' : '0');
+}
+setFold(localStorage.getItem('panelFold') === '1');
+fold.addEventListener('click', () => setFold(!document.body.classList.contains('fold')));
 if (params.has('nopanel')) document.getElementById('panel')!.style.display = 'none';
 
 function showStats(city: City): void {
