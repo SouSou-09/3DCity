@@ -4,6 +4,23 @@ import { TextureData, renderTexture, textureSpec } from '../assets/tex';
 
 /** Sky over a dark skyline, for glass and polished stone to mirror. */
 let skyMap: THREE.DataTexture | undefined;
+/** After the GPU has a copy, the page needs only the positions and indices of a mesh, to tell what a click hits. */
+export function keepForClicks(geo: THREE.BufferGeometry): void {
+  for (const [name, a] of Object.entries(geo.attributes)) if (name !== 'position') (a as THREE.BufferAttribute).onUpload(emptied);
+}
+function emptied(this: THREE.BufferAttribute): void {
+  const Array = this.array.constructor as new (n: number) => THREE.TypedArray;
+  this.array = new Array(0);
+}
+const nothing = (): void => {};
+/** Pixels are only needed until the GPU has its copy. Made out here, so that what is called holds the texture and nothing else of what it was made from. */
+function dropPixelsOnUpload(t: THREE.Texture): void {
+  t.onUpdate = () => {
+    (t.image as { data: unknown }).data = null;
+    t.onUpdate = nothing;
+  };
+}
+
 function sky(): THREE.DataTexture {
   if (skyMap) return skyMap;
   const [w, h] = [128, 64];
@@ -28,8 +45,13 @@ function sky(): THREE.DataTexture {
 export class Materials {
   private cache = new Map<string, TextureData>();
   private mats = new Map<string, THREE.Material>();
-  /** `quality` scales the texture resolution (1 = full). */
-  constructor(private quality: number) {}
+  /** The textures of each id, shared by its materials on every layer. */
+  private texs = new Map<string, { albedo: THREE.DataTexture; orm: THREE.DataTexture; normal: THREE.DataTexture }>();
+  /** `quality` scales the texture resolution (1 = full). With `oneRenderer`, pixels are let go once uploaded: no other GPU context will need them. */
+  constructor(
+    private quality: number,
+    private oneRenderer = false,
+  ) {}
 
   private workers: Worker[] | null = null;
   private idle: Worker[] = [];
@@ -81,7 +103,7 @@ export class Materials {
     const jobs: Promise<void>[] = [];
     for (const id of ids) {
       const key = `${id}@${this.quality}`;
-      if (this.cache.has(key)) continue;
+      if (this.cache.has(key) || this.texs.has(id)) continue;
       let p = this.waiting.get(key);
       if (!p) {
         p = new Promise<void>((done) => this.queue.push({ id, done }));
@@ -118,31 +140,37 @@ export class Materials {
     let m = this.mats.get(key);
     if (m) return m;
     const spec = textureSpec(id);
-    const d = this.data(id, this.quality);
-    const make = (pixels: Uint8ClampedArray, srgb: boolean): THREE.DataTexture => {
-      const t = new THREE.DataTexture(new Uint8Array(pixels.buffer as ArrayBuffer), d.w, d.h, THREE.RGBAFormat);
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      t.generateMipmaps = true;
-      t.minFilter = THREE.LinearMipmapLinearFilter;
-      t.magFilter = THREE.LinearFilter;
-      t.anisotropy = 8;
-      t.needsUpdate = true;
-      return t;
-    };
-    if (spec.cutout) {
-      // What is cut away still has a colour and a gloss, and the smaller copies of the texture average them in: give it those of what is kept, or foliage pales to white with distance.
-      const a = d.albedo;
-      for (const px of [d.albedo, d.orm, d.normal]) {
-        const sum = [0, 0, 0, 0];
-        for (let i = 0; i < px.length; i += 4) if (a[i + 3] > 128) for (let q = 0; q < 3; q++) sum[q] += px[i + q], (sum[3] += q ? 0 : 1);
-        if (sum[3]) for (let i = 0; i < px.length; i += 4) if (a[i + 3] < 26) for (let q = 0; q < 3; q++) px[i + q] = sum[q] / sum[3];
+    let tex = this.texs.get(id);
+    if (!tex) {
+      const d = this.data(id, this.quality);
+      const make = (pixels: Uint8ClampedArray, srgb: boolean): THREE.DataTexture => {
+        const t = new THREE.DataTexture(new Uint8Array(pixels.buffer as ArrayBuffer), d.w, d.h, THREE.RGBAFormat);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        t.generateMipmaps = true;
+        t.minFilter = THREE.LinearMipmapLinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.anisotropy = 8;
+        if (this.oneRenderer) dropPixelsOnUpload(t);
+        t.needsUpdate = true;
+        return t;
+      };
+      if (spec.cutout) {
+        // What is cut away still has a colour and a gloss, and the smaller copies of the texture average them in: give it those of what is kept, or foliage pales to white with distance.
+        const a = d.albedo;
+        for (const px of [d.albedo, d.orm, d.normal]) {
+          const sum = [0, 0, 0, 0];
+          for (let i = 0; i < px.length; i += 4) if (a[i + 3] > 128) for (let q = 0; q < 3; q++) sum[q] += px[i + q], (sum[3] += q ? 0 : 1);
+          if (sum[3]) for (let i = 0; i < px.length; i += 4) if (a[i + 3] < 26) for (let q = 0; q < 3; q++) px[i + q] = sum[q] / sum[3];
+        }
       }
+      tex = { orm: make(d.orm, false), albedo: make(d.albedo, true), normal: make(d.normal, false) };
+      this.texs.set(id, tex);
+      this.cache.delete(`${id}@${this.quality}`);
     }
-    const orm = make(d.orm, false);
-    const albedo = make(d.albedo, true);
+    const { orm, albedo, normal } = tex;
     m = new THREE.MeshStandardMaterial({
-      map: albedo, ...(spec.emissive ? { emissive: 0xffffff, emissiveMap: albedo, emissiveIntensity: spec.emissive } : {}), ...(spec.reflect ? { envMap: sky(), envMapIntensity: spec.reflect } : {}), normalMap: make(d.normal, false), roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1,
+      map: albedo, ...(spec.emissive ? { emissive: 0xffffff, emissiveMap: albedo, emissiveIntensity: spec.emissive } : {}), ...(spec.reflect ? { envMap: sky(), envMapIntensity: spec.reflect } : {}), normalMap: normal, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1,
       transparent: spec.decal, depthWrite: !spec.decal, ...(spec.cutout ? { alphaTest: 0.4, alphaToCoverage: true } : {}), polygonOffset: layer > 0, polygonOffsetFactor: -layer * 2, polygonOffsetUnits: -layer * 4,
       side: spec.decal || spec.cutout ? THREE.FrontSide : THREE.DoubleSide, shadowSide: THREE.DoubleSide,
     });

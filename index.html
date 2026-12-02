@@ -9,7 +9,7 @@
     <canvas id="map"></canvas>
     <canvas id="scene"></canvas>
     <div id="panel">
-      <h1>3DCity <small>M1 道路網</small></h1>
+      <h1>3DCity <small>M1 道路網</small><button id="fold" title="パネルを縮める" aria-expanded="true">◀</button></h1>
       <label>シード <input id="seed" type="number" min="0" step="1" /></label>
       <div class="row">
         <button id="generate">生成</button>
@@ -33,6 +33,7 @@
       <p class="hint">ドラッグで移動(3Dは回転、右ドラッグで移動) / ホイールで拡大縮小</p>
     </div>
     <div id="life"></div>
+    <div id="lost" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

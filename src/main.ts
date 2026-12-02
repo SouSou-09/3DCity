@@ -13,20 +13,37 @@ const size = Number(params.get('size')) || DEFAULT_CONFIG.size;
 let city: City;
 let view3d: CityView | null = null;
 let view3dSeed = -1;
+let view3dSafe = false;
 
 function setMode(mode: '2d' | '3d'): void {
   document.body.classList.toggle('mode3d', mode === '3d');
   document.getElementById('mode2d')!.classList.toggle('active', mode === '2d');
   document.getElementById('mode3d')!.classList.toggle('active', mode === '3d');
   if (mode === '3d') {
+    if (lostIn2d !== null) return gpuLost(lostIn2d);
     if (!view3d) {
       // ?life=0 leaves the city empty of people; ?hour= is the time of Monday it starts at.
-      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, Number(params.get('q')) || undefined, params.get('life') !== '0', Number(params.get('hour') ?? 8));
+      // ?safe=1 is the lighter drawing the page falls back to when the GPU gave up, or the tab did; iPads and iPhones start with it (?safe=0 not).
+      const safe = params.get('safe') === '1' || (params.get('safe') !== '0' && (mobile || crashed !== null));
+      const q = Number(params.get('q')) || 0.25;
+      view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, safe ? q / 2 : q, params.get('life') !== '0', Number(params.get('hour') ?? 8), safe);
+      view3dSafe = safe;
+      view3d.onLost = () => gpuLost(safe);
+      view3d.onPhase = (phase) => remember({ phase, safe, at: Date.now() });
+      if (crashed) say(`前回は3D表示の読み込み中(${PHASES[crashed.phase] ?? crashed.phase})にページが落ちました。${crashed.safe ? 'すでに軽い設定でしたが、' : ''}軽い設定(アンチエイリアスなし・等倍解像度・テクスチャ半分)で開きます…`);
       if (params.has('speed')) view3d.speed = Number(params.get('speed'));
       lifePanel(view3d, document.getElementById('life')!);
     }
     const v = view3d;
     const ready = view3dSeed !== city.config.seed ? v.setCity(city) : Promise.resolve();
+    // Done once the first frames are drawn too: the GPU getting the whole city to draw can be what kills the tab.
+    void ready.then(() => {
+      remember({ phase: 'draw', safe: view3dSafe, at: Date.now() });
+      setTimeout(() => {
+        remember(null);
+        if (crashed) document.getElementById('lost')!.hidden = true;
+      }, 5000);
+    });
     view3dSeed = city.config.seed;
     // ?cam=x,y,height,targetX,targetY,targetHeight
     const cam = (params.get('cam') ?? '').split(',').map(Number);
@@ -78,6 +95,26 @@ for (const use of Object.keys(USE_COLOR) as (keyof typeof USE_COLOR)[]) {
   item.append(chip, USE_NAME[use]);
   legend.append(item);
 }
+const fold = document.getElementById('fold')!;
+function setFold(on: boolean): void {
+  document.body.classList.toggle('fold', on);
+  fold.textContent = on ? '▶' : '◀';
+  fold.title = on ? 'パネルを広げる' : 'パネルを縮める';
+  fold.setAttribute('aria-expanded', String(!on));
+  try {
+    localStorage.setItem('panelFold', on ? '1' : '0');
+  } catch {
+    // Without site data the panel just starts open next time.
+  }
+}
+let folded = false;
+try {
+  folded = localStorage.getItem('panelFold') === '1';
+} catch {
+  // As above.
+}
+setFold(folded);
+fold.addEventListener('click', () => setFold(!document.body.classList.contains('fold')));
 if (params.has('nopanel')) document.getElementById('panel')!.style.display = 'none';
 
 function showStats(city: City): void {
@@ -118,6 +155,66 @@ seedInput.addEventListener('keydown', (e) => {
 
 document.getElementById('mode2d')!.addEventListener('click', () => setMode('2d'));
 document.getElementById('mode3d')!.addEventListener('click', () => setMode('3d'));
+
+const mobile = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+interface Loading3d { phase: string; safe: boolean; at: number }
+const LOADING = '3dcity.loading3d';
+const PHASES: Record<string, string> = { roads: '道路', open: '建物と公園', furniture: '歩道の設備', rail: '鉄道', vehicles: '車', upload: 'GPUへの転送', life: '住民', draw: '最初の描画' };
+/** Where the 3D view's loading had got to, kept while it loads: still there when the page starts means the tab was killed (out of memory, most often) before it was done. */
+let written: string | null = null;
+function remember(at: Loading3d | null): void {
+  try {
+    // Only this page's own record is taken away: another tab may be loading.
+    if (!at && localStorage.getItem(LOADING) === written) localStorage.removeItem(LOADING);
+    written = at && JSON.stringify(at);
+    if (written) localStorage.setItem(LOADING, written);
+  } catch {
+    // Without site storage the page cannot tell next time; it loads as it would anyway.
+  }
+}
+// Leaving or reloading the page while it loads is not the tab being killed; another tab's record is left be.
+addEventListener('pagehide', () => remember(null));
+const crashed = ((): Loading3d | null => {
+  try {
+    const at = JSON.parse(localStorage.getItem(LOADING) ?? 'null') as Loading3d | null;
+    localStorage.removeItem(LOADING);
+    return at && Date.now() - at.at < 30 * 60_000 ? at : null;
+  } catch {
+    return null;
+  }
+})();
+function say(text: string): void {
+  const box = document.getElementById('lost')!;
+  box.hidden = false;
+  box.textContent = text;
+}
+
+/** Whether the 3D view lost the GPU while hidden behind the 2D map, in light drawing or not. */
+let lostIn2d: boolean | null = null;
+/** The GPU stopped drawing the page (out of video memory, or its process restarted): reopen once with lighter drawing, else say so. */
+function gpuLost(safe: boolean): void {
+  // Lost while the 2D map is in use: leave the map be, and reopen when the 3D view is asked for.
+  if (!document.body.classList.contains('mode3d')) {
+    lostIn2d = safe;
+    return;
+  }
+  // Reopened for this, not for a tab that was killed.
+  remember(null);
+  const box = document.getElementById('lost')!;
+  box.hidden = false;
+  if (!safe) {
+    box.textContent = 'GPUの描画が止まりました。軽い設定(アンチエイリアスなし・等倍解像度・テクスチャ半分)で開き直します…';
+    const url = new URL(location.href);
+    url.searchParams.set('safe', '1');
+    url.searchParams.set('view', '3d');
+    setTimeout(() => location.replace(url), 1500);
+    return;
+  }
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+  const gpu = gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '不明';
+  box.textContent = `軽い設定でもGPUの描画が止まりました。GPU: ${gpu} / メモリ: ${(navigator as { deviceMemory?: number }).deviceMemory ?? '不明'} GB`;
+}
 
 const seedParam = Number(params.get('seed') || NaN);
 generate(Number.isFinite(seedParam) ? seedParam : 1);
