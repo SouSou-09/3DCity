@@ -164,6 +164,21 @@ export class Traffic {
   remove(car: Car): void {
     this.leaveLane(car);
     this.cars.delete(car.id);
+    const at = this.after(car.id - 1);
+    if (this.moving[at] === car) this.moving.splice(at, 1);
+  }
+  /** The cars that are not standing parked, by id: the order of `cars`, which `step` goes through. Most cars stand parked most of the time. */
+  private moving: Car[] = [];
+  /** Where in `moving` the first car after id `id` is. */
+  private after(id: number): number {
+    const list = this.moving;
+    let [lo, hi] = [0, list.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].id <= id) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
   /** Sends a parked car to another space; `done` is called when it stands there. False if no road leads there. */
@@ -191,6 +206,8 @@ export class Traffic {
     car.dest = dest;
     car.done = done;
     car.phase = LEAVING;
+    const at = this.after(car.id - 1);
+    if (this.moving[at] !== car) this.moving.splice(at, 0, car);
     car.u = -1;
     car.wait = 0;
     car.v = 0;
@@ -301,7 +318,11 @@ export class Traffic {
   step(dt: number): void {
     this.time += dt;
     const net = this.net;
-    for (const car of this.cars.values()) {
+    const list = this.moving;
+    // Cars set off by what happens on the way are gone through too, if they come later in the order.
+    for (let id = -1, at = this.after(-1); at < list.length; at = this.after(id)) {
+      const car = list[at];
+      id = car.id;
       if (car.phase === PARKED) continue;
       if (car.phase === LEAVING) {
         const leg = car.legs[0];
@@ -453,5 +474,6 @@ export class Traffic {
       }
       this.place(car);
     }
+    if (list.some((c) => c.phase === PARKED)) this.moving = list.filter((c) => c.phase !== PARKED);
   }
 }

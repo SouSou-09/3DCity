@@ -1176,25 +1176,30 @@ export class Life {
   }
 
   /** People who know each other stop to talk when they pass in the street. */
+  /** Who stands where, for `chats`: by 6 m cell, the id and the place of each, three numbers at a time. */
+  private chatGrid = new Map<number, number[]>();
   private chats(): void {
-    const grid = new Map<number, number[]>();
+    const grid = this.chatGrid;
+    grid.clear();
     const s = this.q;
     for (const id of this.outside) {
       const a = this.agents[id];
       if (!a.leisure || this.time < a.chatAt + 900 || this.time < a.talkUntil) continue;
       this.locate(a, s);
-      const k = Math.floor(s.x / 6) * 8192 + Math.floor(s.y / 6);
+      const [ax, ay] = [s.x, s.y];
+      const k = Math.floor(ax / 6) * 8192 + Math.floor(ay / 6);
       for (let i = -1; i <= 1; i++)
-        for (let j = -1; j <= 1; j++)
-          for (const o of grid.get(k + i * 8192 + j) ?? []) {
+        for (let j = -1; j <= 1; j++) {
+          const cell = grid.get(k + i * 8192 + j);
+          if (!cell) continue;
+          for (let c = 0; c < cell.length; c += 3) {
+            const o = cell[c];
             const b = this.agents[o];
+            // Someone not yet stopped to talk has not moved since being put in the cell.
             if (this.time < b.talkUntil || this.time < b.chatAt + 900) continue;
             const [A, B] = [this.pop.people[id], this.pop.people[o]];
             if (A.home === B.home || A.age < 14 || B.age < 14) continue;
-            const [ax, ay] = [s.x, s.y];
-            this.locate(b, s);
-            const [bx, by] = [s.x, s.y];
-            [s.x, s.y] = [ax, ay];
+            const [bx, by] = [cell[c + 1], cell[c + 2]];
             const d = Math.hypot(ax - bx, ay - by);
             if (d > 5 || d < 0.3) continue;
             const [ha, hb] = [this.pop.homes[A.home], this.pop.homes[B.home]];
@@ -1206,12 +1211,14 @@ export class Life {
             this.pause(b, until, a, ax - bx, ay - by);
             this.stats.chats++;
           }
+        }
       if (this.time >= a.talkUntil) {
         const list = grid.get(k);
-        if (list) list.push(id);
-        else grid.set(k, [id]);
+        if (list) list.push(id, ax, ay);
+        else grid.set(k, [id, ax, ay]);
       }
     }
+    grid.clear();
   }
   private pause(a: Agent, until: number, with_: Agent, dx: number, dy: number): void {
     a.talkUntil = until;
