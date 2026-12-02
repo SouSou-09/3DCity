@@ -13,6 +13,7 @@ const size = Number(params.get('size')) || DEFAULT_CONFIG.size;
 let city: City;
 let view3d: CityView | null = null;
 let view3dSeed = -1;
+let view3dSafe = false;
 
 function setMode(mode: '2d' | '3d'): void {
   document.body.classList.toggle('mode3d', mode === '3d');
@@ -26,6 +27,7 @@ function setMode(mode: '2d' | '3d'): void {
       const safe = params.get('safe') === '1' || (params.get('safe') !== '0' && (mobile || crashed !== null));
       const q = Number(params.get('q')) || 0.25;
       view3d = new CityView(document.getElementById('scene') as HTMLCanvasElement, safe ? q / 2 : q, params.get('life') !== '0', Number(params.get('hour') ?? 8), safe);
+      view3dSafe = safe;
       view3d.onLost = () => gpuLost(safe);
       view3d.onPhase = (phase) => remember({ phase, safe, at: Date.now() });
       if (crashed) say(`前回は3D表示の読み込み中(${PHASES[crashed.phase] ?? crashed.phase})にページが落ちました。${crashed.safe ? 'すでに軽い設定でしたが、' : ''}軽い設定(アンチエイリアスなし・等倍解像度・テクスチャ半分)で開きます…`);
@@ -34,9 +36,13 @@ function setMode(mode: '2d' | '3d'): void {
     }
     const v = view3d;
     const ready = view3dSeed !== city.config.seed ? v.setCity(city) : Promise.resolve();
+    // Done once the first frames are drawn too: the GPU getting the whole city to draw can be what kills the tab.
     void ready.then(() => {
-      remember(null);
-      if (crashed) document.getElementById('lost')!.hidden = true;
+      remember({ phase: 'draw', safe: view3dSafe, at: Date.now() });
+      setTimeout(() => {
+        remember(null);
+        if (crashed) document.getElementById('lost')!.hidden = true;
+      }, 5000);
     });
     view3dSeed = city.config.seed;
     // ?cam=x,y,height,targetX,targetY,targetHeight
@@ -153,7 +159,7 @@ document.getElementById('mode3d')!.addEventListener('click', () => setMode('3d')
 const mobile = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 interface Loading3d { phase: string; safe: boolean; at: number }
 const LOADING = '3dcity.loading3d';
-const PHASES: Record<string, string> = { roads: '道路', open: '建物と公園', furniture: '歩道の設備', rail: '鉄道', vehicles: '車', upload: 'GPUへの転送', life: '住民' };
+const PHASES: Record<string, string> = { roads: '道路', open: '建物と公園', furniture: '歩道の設備', rail: '鉄道', vehicles: '車', upload: 'GPUへの転送', life: '住民', draw: '最初の描画' };
 /** Where the 3D view's loading had got to, kept while it loads: still there when the page starts means the tab was killed (out of memory, most often) before it was done. */
 function remember(at: Loading3d | null): void {
   try {
@@ -163,6 +169,8 @@ function remember(at: Loading3d | null): void {
     // Without site storage the page cannot tell next time; it loads as it would anyway.
   }
 }
+// Leaving or reloading the page while it loads is not the tab being killed.
+addEventListener('pagehide', () => remember(null));
 const crashed = ((): Loading3d | null => {
   try {
     const at = JSON.parse(localStorage.getItem(LOADING) ?? 'null') as Loading3d | null;
