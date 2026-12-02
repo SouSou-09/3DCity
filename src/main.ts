@@ -164,21 +164,16 @@ const PHASES: Record<string, string> = { roads: '道路', open: '建物と公園
 let written: string | null = null;
 function remember(at: Loading3d | null): void {
   try {
+    // Only this page's own record is taken away: another tab may be loading.
+    if (!at && localStorage.getItem(LOADING) === written) localStorage.removeItem(LOADING);
     written = at && JSON.stringify(at);
     if (written) localStorage.setItem(LOADING, written);
-    else localStorage.removeItem(LOADING);
   } catch {
     // Without site storage the page cannot tell next time; it loads as it would anyway.
   }
 }
 // Leaving or reloading the page while it loads is not the tab being killed; another tab's record is left be.
-addEventListener('pagehide', () => {
-  try {
-    if (localStorage.getItem(LOADING) === written) remember(null);
-  } catch {
-    // Nothing was kept.
-  }
-});
+addEventListener('pagehide', () => remember(null));
 const crashed = ((): Loading3d | null => {
   try {
     const at = JSON.parse(localStorage.getItem(LOADING) ?? 'null') as Loading3d | null;
