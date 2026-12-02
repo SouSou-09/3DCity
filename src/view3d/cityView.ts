@@ -458,14 +458,16 @@ export class CityView {
       await textures;
       for (const step of steps) {
         if (token !== this.cityToken) return false;
-        // Without a GPU, what is built would never be handed over and let go: stop, and let go of it now.
-        if (this.lost) return this.materials.release(), this.content.clear(), false;
+        if (this.lost) break;
         this.upload(step());
         if (performance.now() - last < 50) continue;
         await new Promise((r) => setTimeout(r, 0));
         last = performance.now();
       }
-      return token === this.cityToken && !this.lost;
+      if (token !== this.cityToken) return false;
+      // Without a GPU, what is built would never be handed over and let go: stop, and let go of it now.
+      if (this.lost) return this.materials.release(), this.content.clear(), false;
+      return true;
     };
     const ground = this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked']);
     // The tiles are made into GPU-ready buffers as soon as each kind is placed, and handed to the GPU as soon as their textures are made;
