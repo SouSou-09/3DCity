@@ -12,9 +12,13 @@ function emptied(this: THREE.BufferAttribute): void {
   const Array = this.array.constructor as new (n: number) => THREE.TypedArray;
   this.array = new Array(0);
 }
-/** Pixels are only needed until the GPU has its copy. */
-function dropPixels(t: THREE.Texture): void {
-  (t.image as { data: unknown }).data = null;
+const nothing = (): void => {};
+/** Pixels are only needed until the GPU has its copy. Made out here, so that what is called holds the texture and nothing else of what it was made from. */
+function dropPixelsOnUpload(t: THREE.Texture): void {
+  t.onUpdate = () => {
+    (t.image as { data: unknown }).data = null;
+    t.onUpdate = nothing;
+  };
 }
 
 function sky(): THREE.DataTexture {
@@ -147,7 +151,7 @@ export class Materials {
         t.minFilter = THREE.LinearMipmapLinearFilter;
         t.magFilter = THREE.LinearFilter;
         t.anisotropy = 8;
-        if (this.oneRenderer) t.onUpdate = () => dropPixels(t);
+        if (this.oneRenderer) dropPixelsOnUpload(t);
         t.needsUpdate = true;
         return t;
       };

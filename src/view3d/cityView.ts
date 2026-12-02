@@ -135,6 +135,8 @@ export class CityView {
 
   /** Called when the browser takes the GPU away from the page: nothing can be drawn after it. */
   onLost: (() => void) | null = null;
+  /** Told what the city's making has got to: 'roads', 'open', 'furniture', 'rail', 'vehicles', 'upload', 'life'. */
+  onPhase: ((phase: string) => void) | null = null;
   private lost = false;
 
   /** `quality` scales the road textures (1 = full resolution). `light` draws without antialiasing at one pixel per CSS pixel, for GPUs that cannot hold more. */
@@ -444,55 +446,62 @@ export class CityView {
     this.carSlots.clear();
     this.culled = null;
     this.built.clear();
-    const ready = [this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked'])];
-    // Each kind of tile is made into GPU-ready buffers as soon as it is placed, and its number arrays let go: all of them at once outgrow the memory a tab is allowed.
-    const roads = (this.roads = buildRoadModel(city));
-    ready.push(this.prefetch([], roads.tiles));
-    const roadTiles = takeShapes(roads.tiles);
-    const open = (this.open = placeOpenSpace(city, roads));
-    ready.push(this.prefetch(open.items.map((it) => it.model), open.tiles));
-    const openTiles = takeShapes(open.tiles);
-    const furniture = (this.furniture = placeStreetFurniture(city, roads));
-    ready.push(this.prefetch(furniture.items.map((it) => it.model), furniture.tiles));
-    const furnitureTiles = takeShapes(furniture.tiles);
-    const rail = (this.rail = buildRailModel(city, roads));
-    ready.push(this.prefetch(rail.items.map((it) => it.model), rail.tiles));
-    const railTiles = takeShapes(rail.tiles);
-    const vehicles = (this.vehicles = placeVehicles(city, open.buildings, furniture));
-    ready.push(this.prefetch(vehicles.items.map((it) => it.model)));
-    const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
-    await Promise.all(ready);
-    if (token !== this.cityToken) return;
-    this.materials.release();
-    if (this.lost) return;
     const s = city.config.size;
     const dt = city.districts.downtown.center;
     this.controls.target.set(dt.x, 0, dt.y);
     // Look at downtown from the sea side.
     this.camera.position.set(dt.x - city.terrain.inland.x * s * 0.5, s * 0.3, dt.y - city.terrain.inland.y * s * 0.5);
     this.controls.update();
-    // A part at a time, each handed to the GPU before the next is made: the page's copies of what it holds go as it goes, and never all are held at once.
-    const steps: (() => THREE.Object3D)[] = [() => this.buildTerrain(city, open), () => this.buildWater(city, open)];
-    for (const tile of roadTiles) steps.push(() => this.meshesOf(tile, false));
-    steps.push(() => this.buildFurniture(furniture.items));
-    for (const tile of furnitureTiles) steps.push(() => this.meshesOf(tile));
-    for (const tile of railTiles) steps.push(() => this.meshesOf(tile));
-    steps.push(() => this.buildFurniture(rail.items));
-    for (const tile of openTiles) steps.push(() => this.meshesOf(tile));
-    steps.push(() => this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')));
-    steps.push(() => this.buildNear(open.items.filter((it) => it.kind === 'prop')));
     let last = performance.now();
-    for (const step of steps) {
-      // Without a GPU, what is built would never be handed over and let go: stop, and let go of it now.
-      if (this.lost) return void this.content.clear();
-      this.upload(step());
-      if (performance.now() - last < 50) continue;
-      await new Promise((r) => setTimeout(r, 0));
-      if (token !== this.cityToken) return;
-      last = performance.now();
-    }
+    // Hands parts to the GPU once their textures are made, one at a time: the page's copies of what each holds go as it goes.
+    const give = async (textures: Promise<unknown>, steps: (() => THREE.Object3D)[]): Promise<boolean> => {
+      await textures;
+      for (const step of steps) {
+        if (token !== this.cityToken) return false;
+        // Without a GPU, what is built would never be handed over and let go: stop, and let go of it now.
+        if (this.lost) return this.materials.release(), this.content.clear(), false;
+        this.upload(step());
+        if (performance.now() - last < 50) continue;
+        await new Promise((r) => setTimeout(r, 0));
+        last = performance.now();
+      }
+      return token === this.cityToken && !this.lost;
+    };
+    const ground = this.materials.prefetch(['ground/sand', 'ground/grass-mown', 'ground/grass-patchy', 'ground/grass-dry', 'ground/gravel-dirt', 'ground/dirt', 'concrete/road-smooth-cracked']);
+    // The tiles are made into GPU-ready buffers as soon as each kind is placed, and handed to the GPU as soon as their textures are made;
+    // the people come last, once the page's copies of the tiles are gone: all of it at once outgrows the memory a tab is allowed (an iPad's above all).
+    this.onPhase?.('roads');
+    const roads = (this.roads = buildRoadModel(city));
+    const roadTex = this.prefetch([], roads.tiles);
+    const roadTiles = takeShapes(roads.tiles);
+    this.onPhase?.('open');
+    const open = (this.open = placeOpenSpace(city, roads));
+    const openTex = this.prefetch(open.items.map((it) => it.model), open.tiles);
+    const openTiles = takeShapes(open.tiles);
+    this.onPhase?.('furniture');
+    const furniture = (this.furniture = placeStreetFurniture(city, roads));
+    const furnitureTex = this.prefetch(furniture.items.map((it) => it.model), furniture.tiles);
+    const furnitureTiles = takeShapes(furniture.tiles);
+    this.onPhase?.('rail');
+    const rail = (this.rail = buildRailModel(city, roads));
+    const railTex = this.prefetch(rail.items.map((it) => it.model), rail.tiles);
+    const railTiles = takeShapes(rail.tiles);
+    this.onPhase?.('vehicles');
+    const vehicles = (this.vehicles = placeVehicles(city, open.buildings, furniture));
+    const vehicleTex = this.prefetch(vehicles.items.map((it) => it.model));
+    this.onPhase?.('upload');
+    const meshes = (tiles: Shape[][], shadows = true): (() => THREE.Object3D)[] => tiles.splice(0).map((tile) => () => this.meshesOf(tile, shadows));
+    if (!(await give(Promise.all([ground, roadTex]), [() => this.buildTerrain(city, open), () => this.buildWater(city, open), ...meshes(roadTiles, false)]))) return;
+    if (!(await give(furnitureTex, [() => this.buildFurniture(furniture.items), ...meshes(furnitureTiles)]))) return;
+    if (!(await give(railTex, [...meshes(railTiles), () => this.buildFurniture(rail.items)]))) return;
+    const openSteps = meshes(openTiles);
+    openSteps.push(() => this.buildFurniture(open.items.filter((it) => it.kind !== 'prop')), () => this.buildNear(open.items.filter((it) => it.kind === 'prop')));
+    if (!(await give(openTex, openSteps))) return;
     this.carIndex = new Map(vehicles.items.map((v, i) => [v, i]));
-    this.upload(this.buildVehicles(vehicles.items));
+    if (!(await give(vehicleTex, [() => this.buildVehicles(vehicles.items)]))) return;
+    this.materials.release();
+    this.onPhase?.('life');
+    const life = this.withLife ? new Life({ city, roads, open, furniture, vehicles, rail }, undefined, this.startHour) : null;
     this.built.clear();
     this.culled = null;
     if (life) {
