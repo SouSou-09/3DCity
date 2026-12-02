@@ -247,13 +247,17 @@ export class LifeView {
     void P;
   }
 
+  /** The cars, buses and trains gone through in a frame; kept from frame to frame. */
+  private frameCars: { model: string; x: number; h: number; y: number; yaw: number; tint: number; people: number[]; phase: number }[] = [];
   private updateCars(ex: number, ey: number, ez: number, used: number, t0: number): void {
     for (const c of this.cars.values()) c.n = 0;
     this.farCars.count = 0;
     this.carOf.clear();
     const life = this.life;
     // The cars and buses on the streets, and the trains on the line.
-    const bodies: { model: string; x: number; h: number; y: number; yaw: number; tint: number; people: number[]; phase: number }[] = [...life.traffic.cars.values()];
+    const bodies = this.frameCars;
+    bodies.length = 0;
+    for (const car of life.traffic.cars.values()) bodies.push(car);
     life.transit.eachUnit(ex, ez, CAR_FAR, (u, v) => bodies.push({ model: u.model, x: u.x, h: u.h, y: u.y, yaw: u.yaw, tint: v.tint, people: [], phase: PARKED }));
     for (const car of bodies) {
       const d = Math.hypot(car.x - ex, car.h - ey, car.y - ez);
